@@ -292,3 +292,151 @@ def test_post_feedback_rejects_whitespace_only_required_fields() -> None:
         bad_payload = {**base_payload, field: "  \t\n  "}
         resp = client.post("/feedback", json=bad_payload)
         assert resp.status_code == 422, f"Expected 422 when {field} is whitespace-only"
+
+
+def test_recall_incidents_two_pass_retains_siblings_of_matched_incident_only() -> None:
+    mock_client = MagicMock()
+    mock_client.recall.return_value = SimpleNamespace(
+        results=[
+            SimpleNamespace(
+                id="m-15-cause",
+                document_id="INC-015",
+                text="INC-015 root cause: host NTP clock skew on auth-east-2.",
+                context=None,
+                tags=["auth", "INC-015"],
+                scores=SimpleNamespace(semantic=0.745, keyword=10.55),
+            ),
+            SimpleNamespace(
+                id="m-15-avoid-low-sem",
+                document_id="INC-015",
+                text="Failed attempts to resolve incident INC-015 included flushing the JWKS cache.",
+                context=None,
+                tags=["auth", "INC-015"],
+                scores=SimpleNamespace(semantic=0.7088, keyword=2.39),
+            ),
+            SimpleNamespace(
+                id="m-15-win-none-sem",
+                document_id="INC-015",
+                text="Successful fix for INC-015: resync chrony NTP daemon.",
+                context=None,
+                tags=["auth", "INC-015"],
+                scores=SimpleNamespace(semantic=None, keyword=1.98),
+            ),
+            SimpleNamespace(
+                id="m-16-low",
+                document_id="INC-016",
+                text="Unrelated INC-016 low-score symptom.",
+                context=None,
+                tags=["auth", "INC-016"],
+                scores=SimpleNamespace(semantic=0.61, keyword=3.1),
+            ),
+            SimpleNamespace(
+                id="m-23-graph-noise",
+                document_id="INC-023",
+                text="Unscored graph tail noise for INC-023.",
+                context=None,
+                tags=["worker", "INC-023"],
+                scores=SimpleNamespace(semantic=None, keyword=None),
+            ),
+        ]
+    )
+    mem = HindsightMemory(
+        settings=Settings(_env_file=None, hindsight_api_key="hsk_test"),
+        client=mock_client,
+    )
+
+    items = mem.recall_incidents("auth-east-2 ImmatureSignatureError iat in future")
+    assert [m.id for m in items] == [
+        "m-15-cause",
+        "m-15-avoid-low-sem",
+        "m-15-win-none-sem",
+    ]
+
+
+def test_recall_incidents_returns_empty_when_no_incident_passes_pass1() -> None:
+    mock_client = MagicMock()
+    mock_client.recall.return_value = SimpleNamespace(
+        results=[
+            SimpleNamespace(
+                id="m-1-low",
+                document_id="INC-001",
+                text="checkout-api DB pool symptom",
+                context=None,
+                tags=["INC-001"],
+                scores=SimpleNamespace(semantic=0.60, keyword=2.0),
+            ),
+            SimpleNamespace(
+                id="m-1-sib",
+                document_id="INC-001",
+                text="Failed attempts on INC-001",
+                context=None,
+                tags=["INC-001"],
+                scores=SimpleNamespace(semantic=0.55, keyword=1.0),
+            ),
+            SimpleNamespace(
+                id="m-2-noise",
+                document_id="INC-002",
+                text="graph noise",
+                context=None,
+                tags=["INC-002"],
+                scores=SimpleNamespace(semantic=None, keyword=None),
+            ),
+        ]
+    )
+    mem = HindsightMemory(
+        settings=Settings(_env_file=None, hindsight_api_key="hsk_test"),
+        client=mock_client,
+    )
+
+    assert mem.recall_incidents("ENOSPC No space left on device") == []
+
+
+def test_select_diverse_memories_prioritizes_top_matched_incident_causes_and_failed_fixes() -> None:
+    from app.agent import _select_diverse_memories
+
+    weak_memories = [
+        RecalledMemory(
+            id=f"w-{i}",
+            document_id=f"INC-0{16 + (i % 3)}",
+            incident_id=f"INC-0{16 + (i % 3)}",
+            text=f"Weakly related symptom line {i} for background noise",
+            semantic_score=0.62,
+            keyword_score=3.0,
+        )
+        for i in range(13)
+    ]
+    primary_memories = [
+        RecalledMemory(
+            id="p-sym",
+            document_id="INC-019",
+            incident_id="INC-019",
+            text="Worker pod CrashLoopBackOff OOMKilled exit code 137 on export job.",
+            semantic_score=0.86,
+            keyword_score=16.0,
+        ),
+        RecalledMemory(
+            id="p-cause",
+            document_id="INC-019",
+            incident_id="INC-019",
+            text="Root cause: poison-pill giant export job lacked a dead-letter queue.",
+            semantic_score=0.84,
+            keyword_score=14.0,
+        ),
+        RecalledMemory(
+            id="p-avoid",
+            document_id="INC-019",
+            incident_id="INC-019",
+            text="Failed attempts to resolve INC-019 included scaling worker replicas and restarting pods.",
+            semantic_score=0.70,
+            keyword_score=2.5,
+        ),
+    ]
+
+    selected = _select_diverse_memories(weak_memories + primary_memories, limit=14)
+    assert len(selected) == 14
+    selected_ids = [m.id for m in selected]
+    # Primary incident (INC-019) facts must appear at the front ahead of weak incidents
+    assert set(selected_ids[:3]) == {"p-sym", "p-cause", "p-avoid"}
+    assert selected[0].id == "p-avoid"
+    assert selected[1].id == "p-cause"
+

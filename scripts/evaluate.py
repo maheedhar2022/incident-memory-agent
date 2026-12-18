@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -30,19 +31,41 @@ def load_eval_cases(path: Path = DEFAULT_EVAL_PATH) -> list[dict[str, Any]]:
     return data
 
 
+def _normalize_eval_text(text: str) -> str:
+    return " ".join(re.sub(r"[-_]+", " ", text.lower()).split())
+
+
+def _keyword_matches(keyword: str, raw_lower: str, norm_text: str) -> bool:
+    kw_lower = keyword.lower()
+    if kw_lower in raw_lower:
+        return True
+    kw_norm = _normalize_eval_text(kw_lower)
+    if kw_norm in norm_text:
+        return True
+    if " " not in kw_norm and len(kw_norm) >= 4 and kw_norm.endswith("y") and kw_norm[-2] not in "aeiou":
+        stem = re.escape(kw_norm[:-1])
+        if re.search(rf"\b{stem}(?:y|ies|ied|ying)\b", norm_text):
+            return True
+    return False
+
+
 def score_response(case: dict[str, Any], resp: DiagnoseResponse) -> dict[str, Any]:
     """Score a single DiagnoseResponse against an eval case's ground truth."""
     cause_lower = resp.likely_cause.lower()
+    cause_norm = _normalize_eval_text(cause_lower)
     keywords = [k.lower() for k in case.get("expected_keywords", [])]
-    cause_hits = sum(1 for k in keywords if k in cause_lower)
+    cause_hits = sum(1 for k in keywords if _keyword_matches(k, cause_lower, cause_norm))
     cause_match = cause_hits >= 1 if len(keywords) <= 2 else cause_hits >= 2
 
     avoid_text = " ".join(
         f"{item.action} {item.reason}".lower() for item in resp.avoid
     )
+    avoid_norm = _normalize_eval_text(avoid_text)
     avoid_keywords = [k.lower() for k in case.get("expected_avoid_keywords", [])]
     avoid_match = (
-        any(k in avoid_text for k in avoid_keywords) if avoid_keywords else None
+        any(_keyword_matches(k, avoid_text, avoid_norm) for k in avoid_keywords)
+        if avoid_keywords
+        else None
     )
 
     expected_ids = set(case.get("expected_incident_ids", []))

@@ -120,7 +120,9 @@ class HindsightMemory:
         except Exception as exc:
             raise HindsightUnavailableError(f"Hindsight recall failed: {exc}") from exc
 
-        items: list[RecalledMemory] = []
+        candidates: list[tuple[RecalledMemory, bool]] = []
+        matched_incident_ids: set[str] = set()
+
         for r in getattr(resp, "results", []) or []:
             doc_id = getattr(r, "document_id", None)
             r_tags = list(getattr(r, "tags", None) or [])
@@ -130,24 +132,29 @@ class HindsightMemory:
             sem = getattr(scores, "semantic", None) if scores is not None else None
             kw = getattr(scores, "keyword", None) if scores is not None else None
 
-            if scores is not None and not self._is_relevant(
+            passed = scores is None or self._is_relevant(
                 sem, kw, min_semantic=min_semantic, min_keyword=min_keyword
-            ):
-                continue
-
-            items.append(
-                RecalledMemory(
-                    id=str(getattr(r, "id", "")),
-                    document_id=doc_id,
-                    incident_id=incident_id,
-                    text=str(getattr(r, "text", "")),
-                    context=getattr(r, "context", None),
-                    tags=r_tags,
-                    semantic_score=float(sem) if sem is not None else None,
-                    keyword_score=float(kw) if kw is not None else None,
-                )
             )
-        return items
+            if passed and incident_id:
+                matched_incident_ids.add(incident_id)
+
+            mem = RecalledMemory(
+                id=str(getattr(r, "id", "")),
+                document_id=doc_id,
+                incident_id=incident_id,
+                text=str(getattr(r, "text", "")),
+                context=getattr(r, "context", None),
+                tags=r_tags,
+                semantic_score=float(sem) if sem is not None else None,
+                keyword_score=float(kw) if kw is not None else None,
+            )
+            candidates.append((mem, passed))
+
+        return [
+            mem
+            for mem, passed in candidates
+            if passed or (mem.incident_id is not None and mem.incident_id in matched_incident_ids)
+        ]
 
     @staticmethod
     def _resolve_incident_id(doc_id: str | None, tags: list[str]) -> str | None:

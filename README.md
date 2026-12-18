@@ -83,11 +83,14 @@ Terminal 2 (Streamlit):
 streamlit run ui.py
 ```
 
-### 5. Run tests & Memory OFF vs ON evaluation
+### 5. Run tests, demo verification & Memory OFF vs ON evaluation
 ```powershell
 pytest -v
+python scripts/demo_check.py
 python scripts/evaluate.py
 ```
+
+See [DEMO.md](DEMO.md) for the 3-minute spoken walkthrough, live UI learning loop (`Re-diagnose with updated memory`), Hindsight + SQLite deep dive, synthetic-data disclosure, and submission outline. `scripts/demo_check.py` runs all 6 demo steps twice end-to-end against an isolated temporary SQLite ledger and cleans up any test feedback documents from Hindsight Cloud afterward.
 
 ---
 
@@ -109,8 +112,8 @@ Evaluated across 10 unseen synthetic alerts in `data/eval.json` (9 matching hist
 
 | Metric | Memory OFF | Memory ON (Hindsight + Ledger) |
 |---|---:|---:|
-| Cause accuracy (9 known alerts) | 88.9% | 88.9% |
-| Avoid-warning recall (failed fixes) | 0.0% | 88.9% |
+| Cause accuracy (9 known alerts) | 88.9% | 100.0% |
+| Avoid-warning recall (failed fixes) | 0.0% | 100.0% |
 | Citation recall (recalled incident IDs) | 0.0% | 100.0% |
 | Novel alert restraint (`EVAL-010` disk-full) | 100.0% | 100.0% |
 

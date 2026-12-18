@@ -268,14 +268,56 @@ def main() -> None:
                     }
                     fb_res, fb_err = api_post("/feedback", fb_payload)
                     if fb_err:
+                        st.session_state.pop("last_feedback", None)
                         st.error(fb_err)
                     elif fb_res:
-                        if fb_res.get("warning"):
-                            st.warning(fb_res["warning"])
-                        else:
-                            st.success(
-                                f"Learned! Recorded as `{fb_res.get('document_id')}` in Hindsight & SQLite ledger."
-                            )
+                        st.session_state["last_feedback"] = {
+                            "document_id": fb_res.get("document_id"),
+                            "service": fb_service,
+                            "action": fb_action,
+                            "worked": fb_outcome == "Worked",
+                            "retained": bool(fb_res.get("retained", True)),
+                            "warning": fb_res.get("warning"),
+                            "refreshed": False,
+                        }
+
+        last_fb = st.session_state.get("last_feedback")
+        if last_fb:
+            if last_fb.get("warning"):
+                st.warning(last_fb["warning"])
+            else:
+                outcome_word = "Worked" if last_fb.get("worked") else "Failed"
+                refreshed_note = (
+                    " Diagnosis refreshed above with updated memory."
+                    if last_fb.get("refreshed")
+                    else " Click below to re-diagnose with updated memory."
+                )
+                st.success(
+                    f"Learned! Recorded `{last_fb.get('action')}` ({outcome_word}) as "
+                    f"`{last_fb.get('document_id')}` in Hindsight & SQLite ledger.{refreshed_note}"
+                )
+            if st.button(
+                "Re-diagnose with updated memory",
+                key="rediagnose_updated_memory",
+                type="secondary",
+            ):
+                if not alert_text.strip():
+                    st.warning("Please enter an alert or log excerpt before running diagnosis.")
+                else:
+                    with st.spinner("Re-diagnosing with updated Hindsight memory & ledger..."):
+                        re_res, re_err = api_post(
+                            "/diagnose", {"alert": alert_text, "use_memory": True}
+                        )
+                    if re_err:
+                        st.error(re_err)
+                    elif re_res:
+                        st.session_state["single_result"] = re_res
+                        if "compare_results" in st.session_state:
+                            prev_off, _ = st.session_state["compare_results"]
+                            st.session_state["compare_results"] = (prev_off, re_res)
+                        last_fb["refreshed"] = True
+                        st.session_state["last_feedback"] = last_fb
+                        st.rerun()
 
     with tab_patterns:
         st.subheader("Service Recurring Patterns (Hindsight Reflect)")

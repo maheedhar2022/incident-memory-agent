@@ -203,3 +203,51 @@ def test_post_postmortem_endpoint_hindsight_down_marks_without_memory(monkeypatc
     assert body["used_memory"] is False
     assert body["warning"] is not None
     assert "without memory" in body["warning"].lower()
+
+
+def test_score_response_normalizes_hyphens_and_y_plurals_fairly() -> None:
+    cases = {c["id"]: c for c in load_eval_cases()}
+
+    # EVAL-009: expected_keywords=["idempotency", "retry", "duplicate"], avoid=["timeout", "restart"]
+    eval_009_resp = DiagnoseResponse(
+        likely_cause="Missing idempotency key on billing charge retries causes duplicate charges.",
+        steps=[],
+        avoid=[AvoidItem(action="Increase HTTP timeout", reason="Failed in INC-025")],
+        evidence=["INC-025"],
+        confidence="high",
+    )
+    scored_009 = score_response(cases["EVAL-009"], eval_009_resp)
+    assert scored_009["cause_match"] is True
+    assert scored_009["avoid_match"] is True
+    assert scored_009["citation_match"] is True
+
+    # EVAL-007: expected_keywords=["poison", "oom", "dlq", "dead-letter"]
+    eval_007_resp = DiagnoseResponse(
+        likely_cause="Worker lacking a dead letter queue keeps OOMing on the same job.",
+        steps=[],
+        avoid=[AvoidItem(action="Restart worker pods", reason="Failed in INC-019")],
+        evidence=["INC-019"],
+        confidence="high",
+    )
+    scored_007 = score_response(cases["EVAL-007"], eval_007_resp)
+    assert scored_007["cause_match"] is True
+
+    # Fairness check: unrelated substrings ("history", "category", "try", "letter") must NOT match
+    unrelated_009 = DiagnoseResponse(
+        likely_cause="Transient network history category try error without details.",
+        steps=[],
+        avoid=[],
+        evidence=[],
+        confidence="low",
+    )
+    assert score_response(cases["EVAL-009"], unrelated_009)["cause_match"] is False
+
+    unrelated_007 = DiagnoseResponse(
+        likely_cause="Out of memory letter printed in log.",
+        steps=[],
+        avoid=[],
+        evidence=[],
+        confidence="low",
+    )
+    assert score_response(cases["EVAL-007"], unrelated_007)["cause_match"] is False
+
