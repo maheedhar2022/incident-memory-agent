@@ -272,3 +272,23 @@ def test_recall_filters_low_score_and_unscored_graph_noise() -> None:
     mem = HindsightMemory(settings=Settings(_env_file=None, hindsight_api_key="hsk_test"), client=mock_client)
     items = mem.recall_incidents("checkout-api 500s")
     assert [i.incident_id for i in items] == ["INC-002"]
+
+
+def test_post_diagnose_rejects_whitespace_only_alert() -> None:
+    client = TestClient(app)
+    resp = client.post("/diagnose", json={"alert": "   \t\n  ", "use_memory": True})
+    assert resp.status_code == 422
+
+
+def test_post_feedback_rejects_whitespace_only_required_fields() -> None:
+    client = TestClient(app)
+    base_payload = {
+        "alert": "checkout-api 500s",
+        "service": "checkout-api",
+        "action": "Checked pg_stat_activity",
+        "worked": True,
+    }
+    for field in ("alert", "service", "action"):
+        bad_payload = {**base_payload, field: "  \t\n  "}
+        resp = client.post("/feedback", json=bad_payload)
+        assert resp.status_code == 422, f"Expected 422 when {field} is whitespace-only"

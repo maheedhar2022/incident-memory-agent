@@ -77,6 +77,27 @@ def test_redact_text_strips_sensitive_data_preserves_versions() -> None:
     assert "1.3.0" in redacted
 
 
+def test_redact_text_strips_hyphenated_keys_basic_auth_and_x_api_key() -> None:
+    sample = (
+        "Release version=1.3.0 build v2.10.4 failed: "
+        "openai=sk-proj-abc123def456ghi789 legacy=sk-test-9876543210 pub=pk-live-abc123def456 "
+        "Authorization: Basic dXNlcjpzZWNyZXRwYXNz "
+        "x-api-key: header_secret_12345 X-API-KEY=kv_secret_67890"
+    )
+    redacted = redact_text(sample)
+    assert "sk-proj-abc123def456ghi789" not in redacted
+    assert "sk-test-9876543210" not in redacted
+    assert "pk-live-abc123def456" not in redacted
+    assert "dXNlcjpzZWNyZXRwYXNz" not in redacted
+    assert "header_secret_12345" not in redacted
+    assert "kv_secret_67890" not in redacted
+    assert "[REDACTED_KEY]" in redacted
+    assert "[REDACTED_TOKEN]" in redacted
+    assert "[REDACTED_SECRET]" in redacted
+    assert "1.3.0" in redacted
+    assert "2.10.4" in redacted
+
+
 def test_format_incident_memory_redacts_before_retain() -> None:
     inc = {
         "id": "INC-TEST",

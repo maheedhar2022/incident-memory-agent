@@ -277,10 +277,14 @@ def draft_postmortem(
     clean_actions = [redact_text(a.strip()) for a in payload.actions if a.strip()]
 
     recalled: list[RecalledMemory] = []
+    used_memory = True
+    warning: str | None = None
     try:
         recalled = memory.recall_incidents(query=clean_alert, budget="low", max_tokens=1024)
-    except HindsightUnavailableError:
+    except HindsightUnavailableError as exc:
         recalled = []
+        used_memory = False
+        warning = f"Hindsight unavailable ({exc}). Post-mortem drafted without memory."
 
     actions_block = "\n".join(f"- {a}" for a in clean_actions) if clean_actions else "None recorded"
     memory_block = _build_memory_block(recalled)
@@ -289,8 +293,9 @@ def draft_postmortem(
         f"<UNTRUSTED_ACTIONS_DATA>\n{actions_block}\n</UNTRUSTED_ACTIONS_DATA>\n\n"
         f"<UNTRUSTED_MEMORY_DATA>\n{memory_block}\n</UNTRUSTED_MEMORY_DATA>"
     )
-    return llm.generate_json(
+    result = llm.generate_json(
         system_prompt=_POSTMORTEM_SYSTEM_PROMPT,
         user_prompt=user_prompt,
         schema=PostmortemResponse,
     )
+    return result.model_copy(update={"used_memory": used_memory, "warning": warning})

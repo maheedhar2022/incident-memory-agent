@@ -1,12 +1,24 @@
 """Pydantic request and response schemas for the Incident Memory Agent API."""
 
 from typing import Literal
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+
+def _strip_required_text(value: str) -> str:
+    stripped = value.strip()
+    if not stripped:
+        raise ValueError("must not be empty or whitespace-only")
+    return stripped
 
 
 class DiagnoseRequest(BaseModel):
     alert: str = Field(..., min_length=1, description="Production alert text or log excerpt")
     use_memory: bool = Field(default=True, description="Whether to query Hindsight and ledger")
+
+    @field_validator("alert")
+    @classmethod
+    def validate_alert(cls, value: str) -> str:
+        return _strip_required_text(value)
 
 
 class DiagnoseStep(BaseModel):
@@ -65,6 +77,11 @@ class FeedbackRequest(BaseModel):
     notes: str = ""
     incident_ids: list[str] = Field(default_factory=list)
 
+    @field_validator("alert", "service", "action")
+    @classmethod
+    def validate_required_fields(cls, value: str) -> str:
+        return _strip_required_text(value)
+
 
 class FeedbackResponse(BaseModel):
     status: str
@@ -84,6 +101,11 @@ class PostmortemRequest(BaseModel):
     alert: str = Field(..., min_length=1)
     actions: list[str] = Field(default_factory=list)
 
+    @field_validator("alert")
+    @classmethod
+    def validate_alert(cls, value: str) -> str:
+        return _strip_required_text(value)
+
 
 class PostmortemResponse(BaseModel):
     title: str
@@ -91,6 +113,8 @@ class PostmortemResponse(BaseModel):
     timeline: list[str] = Field(default_factory=list)
     root_cause: str
     follow_ups: list[str] = Field(default_factory=list)
+    used_memory: bool = True
+    warning: str | None = None
 
 
 class HealthResponse(BaseModel):

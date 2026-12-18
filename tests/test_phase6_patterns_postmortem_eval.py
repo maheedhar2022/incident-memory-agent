@@ -134,3 +134,72 @@ def test_evaluate_scoring_and_summary() -> None:
     assert summary["avoid_recall"] == 1.0
     assert summary["citation_recall"] == 1.0
     assert summary["novel_restraint"] == 1.0
+
+
+def test_post_postmortem_rejects_whitespace_only_alert() -> None:
+    client = TestClient(app)
+    resp = client.post("/postmortem", json={"alert": "   \t\n  ", "actions": ["Checked logs"]})
+    assert resp.status_code == 422
+
+
+def test_draft_postmortem_hindsight_down_marks_without_memory() -> None:
+    mock_memory = MagicMock(spec=HindsightMemory)
+    mock_memory.recall_incidents.side_effect = HindsightUnavailableError("connection refused")
+    mock_openai = MagicMock()
+    mock_openai.chat.completions.create.return_value = SimpleNamespace(
+        choices=[
+            SimpleNamespace(
+                message=SimpleNamespace(
+                    content=(
+                        '{"title":"Checkout Outage Post-Mortem",'
+                        '"summary":"Drafted from alert and operator actions.",'
+                        '"timeline":["10:00 Alert fired"],'
+                        '"root_cause":"Under investigation",'
+                        '"follow_ups":["Verify Hindsight connectivity"]}'
+                    )
+                )
+            )
+        ]
+    )
+    llm = GroqLLM(settings=Settings(_env_file=None, llm_api_key="gsk_test"), client=mock_openai)
+
+    pm = draft_postmortem(
+        PostmortemRequest(
+            alert="checkout-api 500s spike",
+            actions=["Checked pg_stat_activity"],
+        ),
+        memory=mock_memory,
+        llm=llm,
+    )
+    assert pm.used_memory is False
+    assert pm.warning is not None
+    assert "hindsight unavailable" in pm.warning.lower()
+    assert "without memory" in pm.warning.lower()
+    sent_prompt = mock_openai.chat.completions.create.call_args.kwargs["messages"][1]["content"]
+    assert "<UNTRUSTED_MEMORY_DATA>\nNONE\n</UNTRUSTED_MEMORY_DATA>" in sent_prompt
+
+
+def test_post_postmortem_endpoint_hindsight_down_marks_without_memory(monkeypatch) -> None:
+    def raise_unavailable(self, **kwargs):
+        raise HindsightUnavailableError("offline")
+
+    monkeypatch.setattr("app.main.HindsightMemory.recall_incidents", raise_unavailable)
+    monkeypatch.setattr(
+        "app.main.GroqLLM.generate_json",
+        lambda self, **kwargs: PostmortemResponse(
+            title="Fallback Post-Mortem",
+            summary="Drafted without memory.",
+            timeline=["T0 alert"],
+            root_cause="Pending verification",
+            follow_ups=["Restore Hindsight"],
+        ),
+    )
+
+    client = TestClient(app)
+    resp = client.post("/postmortem", json={"alert": "checkout-api 500s", "actions": ["Checked logs"]})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["title"] == "Fallback Post-Mortem"
+    assert body["used_memory"] is False
+    assert body["warning"] is not None
+    assert "without memory" in body["warning"].lower()

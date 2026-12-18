@@ -186,6 +186,9 @@ def main() -> None:
         with ctrl_col3:
             run_compare = st.button("Compare: Memory OFF vs ON", use_container_width=True)
 
+        if (run_single or run_compare) and not alert_text.strip():
+            st.warning("Please enter an alert or log excerpt before running diagnosis.")
+
         if run_single and alert_text.strip():
             with st.spinner("Diagnosing alert..."):
                 res, err = api_post("/diagnose", {"alert": alert_text, "use_memory": use_memory})
@@ -289,30 +292,46 @@ def main() -> None:
 
         st.divider()
         st.subheader("Draft Post-Mortem")
+        active_alert = st.session_state.get("alert_input", "")
+        if active_alert.strip():
+            preview = " ".join(active_alert.strip().split())
+            if len(preview) > 120:
+                preview = f"{preview[:117]}..."
+            st.caption(f"Active alert preview: `{preview}`")
+        else:
+            st.caption("No active alert set in the Incident Triage tab.")
+
         pm_actions = st.text_area(
             "Actions taken during incident (one per line)",
             placeholder="Checked pg_stat_activity\nAvoided pod restart\nPatched session close in retry handler",
             height=90,
         )
         if st.button("Draft Post-Mortem"):
-            actions_list = [line.strip() for line in pm_actions.splitlines() if line.strip()]
-            with st.spinner("Drafting post-mortem..."):
-                pm_res, pm_err = api_post(
-                    "/postmortem",
-                    {"alert": st.session_state.get("alert_input", ""), "actions": actions_list},
-                )
-            if pm_err:
-                st.error(pm_err)
-            elif pm_res:
-                st.markdown(f"### {pm_res.get('title', 'Post-Mortem')}")
-                st.markdown(f"**Summary:** {pm_res.get('summary', '')}")
-                st.markdown(f"**Root Cause:** {pm_res.get('root_cause', '')}")
-                st.markdown("**Timeline:**")
-                for item in pm_res.get("timeline") or []:
-                    st.markdown(f"- {item}")
-                st.markdown("**Follow-ups:**")
-                for item in pm_res.get("follow_ups") or []:
-                    st.markdown(f"- {item}")
+            if not active_alert.strip():
+                st.warning("Please enter an alert in the Incident Triage tab before drafting a post-mortem.")
+            else:
+                actions_list = [line.strip() for line in pm_actions.splitlines() if line.strip()]
+                with st.spinner("Drafting post-mortem..."):
+                    pm_res, pm_err = api_post(
+                        "/postmortem",
+                        {"alert": active_alert, "actions": actions_list},
+                    )
+                if pm_err:
+                    st.error(pm_err)
+                elif pm_res:
+                    if pm_res.get("warning"):
+                        st.warning(pm_res["warning"])
+                    if pm_res.get("used_memory") is False:
+                        st.caption("Mode: **Made Without Memory**")
+                    st.markdown(f"### {pm_res.get('title', 'Post-Mortem')}")
+                    st.markdown(f"**Summary:** {pm_res.get('summary', '')}")
+                    st.markdown(f"**Root Cause:** {pm_res.get('root_cause', '')}")
+                    st.markdown("**Timeline:**")
+                    for item in pm_res.get("timeline") or []:
+                        st.markdown(f"- {item}")
+                    st.markdown("**Follow-ups:**")
+                    for item in pm_res.get("follow_ups") or []:
+                        st.markdown(f"- {item}")
 
 
 if __name__ == "__main__":
