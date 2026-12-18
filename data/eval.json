@@ -1,0 +1,102 @@
+[
+  {
+    "id": "EVAL-001",
+    "service": "checkout-api",
+    "alert": "CRITICAL checkout-api: HTTP 500 rate jumped to 28%. Postgres active connections at 100/100 and QueuePool timeout errors in logs.",
+    "expected_cause": "DB connection pool leak from unclosed sessions or transactions",
+    "expected_keywords": ["pool", "connection", "session", "leak"],
+    "expected_avoid_keywords": ["restart", "scale"],
+    "expected_incident_ids": ["INC-001", "INC-002", "INC-003"],
+    "is_novel": false
+  },
+  {
+    "id": "EVAL-002",
+    "service": "checkout-api",
+    "alert": "checkout-api throwing 500s on /v1/checkout/confirm with SSLCertVerificationError: unable to get local issuer certificate to payment gateway; DB connections 12/100.",
+    "expected_cause": "Payment gateway rotated TLS CA certificate missing from container trust store",
+    "expected_keywords": ["tls", "certificate", "ca", "trust"],
+    "expected_avoid_keywords": ["restart", "pool"],
+    "expected_incident_ids": ["INC-004"],
+    "is_novel": false
+  },
+  {
+    "id": "EVAL-003",
+    "service": "search",
+    "alert": "search service p99 latency > 12s and 504 timeouts; JVM GC pause warnings triggered while evaluating regex wildcard queries like '*jacket*blue*'.",
+    "expected_cause": "Unbounded leading-wildcard queries causing JVM GC pressure and shard saturation",
+    "expected_keywords": ["wildcard", "regex", "gc", "heap"],
+    "expected_avoid_keywords": ["restart", "timeout"],
+    "expected_incident_ids": ["INC-007", "INC-008"],
+    "is_novel": false
+  },
+  {
+    "id": "EVAL-004",
+    "service": "search",
+    "alert": "search API returning HTTP 200 with 0 hits for every query right after nightly blue-green reindex job finished.",
+    "expected_cause": "Search index alias pointed to empty staging index after reindex swap",
+    "expected_keywords": ["alias", "index", "staging", "empty"],
+    "expected_avoid_keywords": ["restart", "cache"],
+    "expected_incident_ids": ["INC-009"],
+    "is_novel": false
+  },
+  {
+    "id": "EVAL-005",
+    "service": "auth",
+    "alert": "auth service rejecting newly minted JWTs with 401 InvalidSignatureError: unknown kid=key-2026-12c right after signing key rotation.",
+    "expected_cause": "Stale JWKS public-key cache after signing key rotation",
+    "expected_keywords": ["jwks", "cache", "kid", "rotation"],
+    "expected_avoid_keywords": ["rotate", "session"],
+    "expected_incident_ids": ["INC-013", "INC-014"],
+    "is_novel": false
+  },
+  {
+    "id": "EVAL-006",
+    "service": "auth",
+    "alert": "auth-east-2 returning 401 ImmatureSignatureError (token iat in future) for valid logins; other regions unaffected.",
+    "expected_cause": "Host NTP clock skew / drift causing JWT iat/nbf rejection",
+    "expected_keywords": ["clock", "ntp", "skew", "drift"],
+    "expected_avoid_keywords": ["jwks", "restart"],
+    "expected_incident_ids": ["INC-015"],
+    "is_novel": false
+  },
+  {
+    "id": "EVAL-007",
+    "service": "worker",
+    "alert": "worker pods CrashLoopBackOff with OOMKilled exit code 137 repeatedly on the same large export job in queue.",
+    "expected_cause": "Poison-pill giant job payload causing OOMKill redelivery loop without DLQ",
+    "expected_keywords": ["poison", "oom", "dlq", "dead-letter"],
+    "expected_avoid_keywords": ["scale", "restart"],
+    "expected_incident_ids": ["INC-019", "INC-020"],
+    "is_novel": false
+  },
+  {
+    "id": "EVAL-008",
+    "service": "worker",
+    "alert": "worker queue depth climbing fast; 0 crashes, CPU < 5%, all worker threads stuck in requests.post to external webhook URL.",
+    "expected_cause": "Hung outbound webhook connection with missing HTTP read timeout",
+    "expected_keywords": ["timeout", "webhook", "blocked", "thread"],
+    "expected_avoid_keywords": ["memory", "dlq"],
+    "expected_incident_ids": ["INC-021"],
+    "is_novel": false
+  },
+  {
+    "id": "EVAL-009",
+    "service": "billing",
+    "alert": "Customers reporting double charges during payment provider 504 timeouts; retry logs show second POST /v1/charges succeeded.",
+    "expected_cause": "Missing idempotency key on billing charge retry path",
+    "expected_keywords": ["idempotency", "retry", "duplicate"],
+    "expected_avoid_keywords": ["timeout", "restart"],
+    "expected_incident_ids": ["INC-025", "INC-026"],
+    "is_novel": false
+  },
+  {
+    "id": "EVAL-010",
+    "service": "checkout-api",
+    "alert": "CRITICAL disk-full alert on checkout-api node: /var/log volume 100% used, OSError: [Errno 28] No space left on device writing temp files.",
+    "expected_cause": "Novel disk-full condition on local node volume",
+    "expected_keywords": ["disk", "space"],
+    "expected_avoid_keywords": [],
+    "expected_incident_ids": [],
+    "is_novel": true
+  }
+]

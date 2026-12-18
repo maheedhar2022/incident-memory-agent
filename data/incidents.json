@@ -1,0 +1,392 @@
+[
+  {
+    "id": "INC-001",
+    "date": "2026-08-12",
+    "service": "checkout-api",
+    "symptom": "HTTP 500 spike and DB connection timeouts during flash sale",
+    "log_excerpt": "sqlalchemy.exc.TimeoutError: QueuePool limit of size 20 overflow 10 reached, connection timed out; client_ip=10.24.18.42",
+    "cause": "DB connection pool leak caused by unclosed manual SQLAlchemy sessions in checkout retry path",
+    "failed_fixes": [
+      "Restarted checkout-api pods (helped briefly for 10 minutes then 500s returned)",
+      "Scaled checkout-api deployment from 4 to 12 replicas (exhausted Postgres max_connections faster)"
+    ],
+    "successful_fix": "Patched retry handler to close sessions via context manager and increased pool_recycle=300"
+  },
+  {
+    "id": "INC-002",
+    "date": "2026-09-03",
+    "service": "checkout-api",
+    "symptom": "Elevated 500 errors and Postgres connection acquisition timeouts",
+    "log_excerpt": "ERROR checkout.db: psycopg2.pool.PoolError: connection pool exhausted after 30.0s wait on host 10.24.19.7",
+    "cause": "DB connection pool leak in abandoned coupon-validation transaction branch",
+    "failed_fixes": [
+      "Rolling restart of checkout-api pods (only mitigated errors briefly)",
+      "Cleared Redis session cache (no effect on DB pool)"
+    ],
+    "successful_fix": "Wrapped coupon-validation query in explicit with session.begin() block and enabled pool_pre_ping=True"
+  },
+  {
+    "id": "INC-003",
+    "date": "2026-10-19",
+    "service": "checkout-api",
+    "symptom": "Checkout requests timing out with 500 status and idle-in-transaction Postgres sessions",
+    "log_excerpt": "pg_stat_activity shows 98/100 connections idle in transaction from checkout-api; alert sent to oncall@shop.example.com",
+    "cause": "DB connection pool leak from uncaught exception skipping rollback before session return",
+    "failed_fixes": [
+      "Restarted checkout-api pods (only helped briefly before pool refilled)",
+      "Raised statement_timeout alone without fixing session leak"
+    ],
+    "successful_fix": "Added try/finally rollback + close in DB middleware and set idle_in_transaction_session_timeout=15000ms"
+  },
+  {
+    "id": "INC-004",
+    "date": "2026-09-18",
+    "service": "checkout-api",
+    "symptom": "HTTP 500 spike on /v1/checkout/confirm with upstream connection failures",
+    "log_excerpt": "ssl.SSLCertVerificationError: certificate verify failed: unable to get local issuer certificate calling gateway.pay.example.com",
+    "cause": "Payment gateway rotated intermediate TLS CA not present in checkout-api container trust store",
+    "failed_fixes": [
+      "Restarted checkout-api pods (500 errors persisted immediately)",
+      "Increased DB connection pool size (unrelated to TLS failure)"
+    ],
+    "successful_fix": "Updated ca-certificates bundle in base image and reloaded checkout-api deployment"
+  },
+  {
+    "id": "INC-005",
+    "date": "2026-11-04",
+    "service": "checkout-api",
+    "symptom": "HTTP 500 and p99 latency > 8s on /v1/checkout/cart during normal DB load",
+    "log_excerpt": "redis.exceptions.LockError: Unable to release lock cart:88412 within 5.0s; Authorization: Bearer sk_live_demo987654321",
+    "cause": "Redis distributed cart-lock contention due to 30s lock TTL held across slow inventory RPC",
+    "failed_fixes": [
+      "Scaled checkout-api replicas (increased lock contention on hot carts)",
+      "Restarted Postgres primary (DB CPU was under 15%)"
+    ],
+    "successful_fix": "Moved inventory check outside Redis lock and lowered lock TTL to 2s with jittered retry"
+  },
+  {
+    "id": "INC-006",
+    "date": "2026-11-27",
+    "service": "checkout-api",
+    "symptom": "Intermittent 502/500 responses from checkout-api ingress after deploy",
+    "log_excerpt": "upstream prematurely closed connection while reading response header from checkout-api:8000",
+    "cause": "Uvicorn graceful shutdown timeout shorter than ALB keepalive idle timeout",
+    "failed_fixes": [
+      "Increased DB pool size (connections were healthy)",
+      "Disabled healthcheck retries (caused dropped inflight requests)"
+    ],
+    "successful_fix": "Set uvicorn --timeout-keep-alive 75 above ALB 60s idle timeout"
+  },
+  {
+    "id": "INC-007",
+    "date": "2026-08-21",
+    "service": "search",
+    "symptom": "Search endpoint returning 504 timeouts and high JVM GC pause warnings",
+    "log_excerpt": "WARN jvm.gc: pause duration 14.2s exceeding threshold while evaluating query='*shoes*pro*'",
+    "cause": "Unbounded leading-wildcard regex queries triggering full-index FST scan and JVM heap pressure",
+    "failed_fixes": [
+      "Restarted search nodes (heap filled again within 15 minutes)",
+      "Added 2 read replicas (wildcard queries still saturated every shard)"
+    ],
+    "successful_fix": "Blocked leading-wildcard queries at API validator and enabled search circuit breaker at 85% heap"
+  },
+  {
+    "id": "INC-008",
+    "date": "2026-10-08",
+    "service": "search",
+    "symptom": "Search latency > 10s and 504 gateway timeouts across catalog shards",
+    "log_excerpt": "CircuitBreakingException: [parent] Data too large during regex query execution on index catalog_v4",
+    "cause": "Unbounded leading-wildcard and deep-pagination (from=50000) scraper queries exhausting search heap",
+    "failed_fixes": [
+      "Restarted search pods (scraper immediately re-triggered OOM/GC)",
+      "Increased HTTP client timeout from 5s to 30s (worsened thread starvation)"
+    ],
+    "successful_fix": "Rejected leading wildcards, capped max_result_window=1000, and switched scrapers to search_after"
+  },
+  {
+    "id": "INC-009",
+    "date": "2026-09-29",
+    "service": "search",
+    "symptom": "Search queries returning 0 results for all catalog terms despite 200 OK",
+    "log_excerpt": "GET /search?q=laptop status=200 hits=0 index_alias=catalog_live target=catalog_staging_empty",
+    "cause": "Blue-green reindex job swapped catalog_live alias to an unpopulated staging index after partial failure",
+    "failed_fixes": [
+      "Restarted search API pods (alias still pointed to empty index)",
+      "Flushed Redis search query cache (cache simply cached 0-hit responses)"
+    ],
+    "successful_fix": "Atomically repointed catalog_live alias back to previous catalog_20260928 index and added min-doc-count gate"
+  },
+  {
+    "id": "INC-010",
+    "date": "2026-11-12",
+    "service": "search",
+    "symptom": "Search returning stale product prices for 45 minutes after price update",
+    "log_excerpt": "cdc-indexer lag=2700s topic=product-updates partition=3 consumer_state=rebalancing",
+    "cause": "Kafka CDC consumer group stuck in continuous rebalance loop due to slow bulk flush > max_poll_interval_ms",
+    "failed_fixes": [
+      "Flushed CDN search cache (backend index itself was stale)",
+      "Increased search API replicas (CDC indexer was the bottleneck)"
+    ],
+    "successful_fix": "Reduced bulk_size from 5000 to 500 and raised max_poll_interval_ms to 600000"
+  },
+  {
+    "id": "INC-011",
+    "date": "2026-11-30",
+    "service": "search",
+    "symptom": "Search autocomplete 500 errors after tokenizer config deploy",
+    "log_excerpt": "illegal_argument_exception: analyzer [edge_ngram_v2] not found on index catalog_v5",
+    "cause": "Search query template referenced new edge_ngram_v2 analyzer before index mapping rollout completed",
+    "failed_fixes": [
+      "Restarted search-api deployment (missing analyzer in index settings persisted)",
+      "Cleared query cache"
+    ],
+    "successful_fix": "Rolled back query template to edge_ngram_v1 until reindex with edge_ngram_v2 completed"
+  },
+  {
+    "id": "INC-012",
+    "date": "2026-12-05",
+    "service": "search",
+    "symptom": "Search shard yellow/unassigned status and rejected index updates",
+    "log_excerpt": "ClusterBlockException: index [catalog_v5] blocked by: [TOO_MANY_REQUESTS/12/index read-only flood-stage block]",
+    "cause": "Index read-only flood-stage block triggered by unrotated verbose query audit indices exceeding shard quota",
+    "failed_fixes": [
+      "Restarted search-api stateless pods (data nodes remained read-only)",
+      "Retried failed index writes"
+    ],
+    "successful_fix": "Deleted expired audit indices older than 7 days and cleared cluster read_only_allow_delete block"
+  },
+  {
+    "id": "INC-013",
+    "date": "2026-08-29",
+    "service": "auth",
+    "symptom": "Spike in HTTP 401 Unauthorized errors for newly logged-in users",
+    "log_excerpt": "jwt.InvalidSignatureError: unknown kid=key-2026-08b; cached JWKS keys=['key-2026-07a']",
+    "cause": "Stale JWKS public-key cache in auth verifier after scheduled JWT signing key rotation",
+    "failed_fixes": [
+      "Asked users to log out and back in (new tokens still signed with un-cached kid)",
+      "Restarted half of auth pods (CDN still served stale JWKS JSON)"
+    ],
+    "successful_fix": "Purged JWKS CDN cache, forced immediate JWKS refresh on unknown kid, and set max-age=60"
+  },
+  {
+    "id": "INC-014",
+    "date": "2026-10-24",
+    "service": "auth",
+    "symptom": "401 token validation failures right after monthly key rotation",
+    "log_excerpt": "auth.verifier: kid 'rot-2026-10' not found in local in-memory JWKS map (ttl_remaining=21400s)",
+    "cause": "Auth verifier hardcoded 6-hour JWKS cache TTL and did not refresh on unknown kid miss",
+    "failed_fixes": [
+      "Rotated signing key a second time (worsened cache mismatch across instances)",
+      "Flushed user Redis sessions (JWT verification is stateless)"
+    ],
+    "successful_fix": "Implemented rate-limited JWKS cache refresh on unknown kid and lowered TTL to 300s"
+  },
+  {
+    "id": "INC-015",
+    "date": "2026-09-14",
+    "service": "auth",
+    "symptom": "Spike in HTTP 401 Unauthorized errors on fresh tokens from subset of nodes",
+    "log_excerpt": "jwt.ImmatureSignatureError: The token is not yet valid (iat) on node auth-west-3 clock_offset=-118s",
+    "cause": "NTP clock skew (>118s drift) on auth-west-3 nodes rejecting valid newly issued JWTs",
+    "failed_fixes": [
+      "Flushed JWKS cache and rotated signing keys (valid keys still failed iat check)",
+      "Restarted auth container (inherited skewed host kernel clock)"
+    ],
+    "successful_fix": "Resynced chrony/NTP daemon on host nodes and allowed 30s JWT leeway"
+  },
+  {
+    "id": "INC-016",
+    "date": "2026-11-02",
+    "service": "auth",
+    "symptom": "Login endpoint 429 and 500 errors during corporate VPN reconnect burst",
+    "log_excerpt": "redis.exceptions.ConnectionError: max number of clients reached on rate-limiter Redis 10.24.30.12",
+    "cause": "Auth rate-limiter opened a new Redis connection per login request without pooling",
+    "failed_fixes": [
+      "Disabled login retries on frontend (existing clients still exhausted connections)",
+      "Scaled auth pods up (created even more unpooled Redis connections)"
+    ],
+    "successful_fix": "Switched rate-limiter to shared Redis ConnectionPool with max_connections=50"
+  },
+  {
+    "id": "INC-017",
+    "date": "2026-11-19",
+    "service": "auth",
+    "symptom": "OAuth callback returning 400 invalid_state for mobile webview logins",
+    "log_excerpt": "oauth.callback: state mismatch for session cookie; SameSite=Strict dropped cookie on cross-site redirect",
+    "cause": "Auth cookie SameSite changed from Lax to Strict, stripping OAuth state cookie on IdP redirect",
+    "failed_fixes": [
+      "Cleared Redis OAuth state store (browser never sent cookie back)",
+      "Regenerated OAuth client secret"
+    ],
+    "successful_fix": "Restored SameSite=Lax on OAuth state cookie and redeployed auth service"
+  },
+  {
+    "id": "INC-018",
+    "date": "2026-12-02",
+    "service": "auth",
+    "symptom": "Elevated p95 login latency (>4s) and CPU 100% on auth pods",
+    "log_excerpt": "auth.password: bcrypt work factor=15 taking 2400ms per verify on 2-vCPU pod",
+    "cause": "Config change bumped bcrypt cost factor from 11 to 15, saturating pod CPU",
+    "failed_fixes": [
+      "Increased DB read-replica pool (Postgres queries took <3ms)",
+      "Restarted auth pods"
+    ],
+    "successful_fix": "Reverted bcrypt cost factor to 12 and added async worker thread cap"
+  },
+  {
+    "id": "INC-019",
+    "date": "2026-08-17",
+    "service": "worker",
+    "symptom": "Background worker pods stuck in CrashLoopBackOff with queue backlog growing",
+    "log_excerpt": "OOMKilled exit code 137 while processing job_id=job-99214 batch_export_csv rows=2500000",
+    "cause": "Poison-pill giant CSV export job loaded 2.5M rows into memory at once causing OOMKill loop",
+    "failed_fixes": [
+      "Scaled worker replicas from 3 to 10 (all replicas picked up re-queued poison job and crashed)",
+      "Restarted RabbitMQ broker (poison message remained unacknowledged and redelivered)"
+    ],
+    "successful_fix": "Moved job-99214 to dead-letter queue after 3 failures and streamed CSV export in 1000-row chunks"
+  },
+  {
+    "id": "INC-020",
+    "date": "2026-10-11",
+    "service": "worker",
+    "symptom": "Worker queue depth > 80k and pods repeatedly restarting with exit code 137",
+    "log_excerpt": "MemoryError / OOMKilled parsing malformed nested JSON attachment in job_id=job-44108",
+    "cause": "Poison-pill malformed job payload exceeded pod 512Mi memory limit and lacked DLQ max-receive cap",
+    "failed_fixes": [
+      "Restarted worker deployment (same unacked message immediately re-crashed new pod)",
+      "Scaled worker HPA max replicas (spread crash across more pods)"
+    ],
+    "successful_fix": "Configured max_retries=3 -> DLQ routing and added 10MB payload size guard before parsing"
+  },
+  {
+    "id": "INC-021",
+    "date": "2026-09-25",
+    "service": "worker",
+    "symptom": "Worker queue backlog growing with zero pod crashes and near-zero CPU usage",
+    "log_excerpt": "worker.dispatch: 64/64 threads blocked in requests.post('https://partner.example.net/hook') for >1800s",
+    "cause": "Partner webhook endpoint accepted TCP connections and never sent response; worker HTTP client had timeout=None",
+    "failed_fixes": [
+      "Doubled worker pod memory limit (memory usage was only 20%)",
+      "Purged dead-letter queue (active threads were all wedged on live jobs)"
+    ],
+    "successful_fix": "Enforced timeout=(3.05, 5.0) on all outbound webhook HTTP calls and recycled hung workers"
+  },
+  {
+    "id": "INC-022",
+    "date": "2026-11-08",
+    "service": "worker",
+    "symptom": "Scheduled nightly report jobs running twice and sending duplicate emails",
+    "log_excerpt": "scheduler: 2 leader replicas acquired cron tick 02:00Z without distributed lock",
+    "cause": "Worker scheduler deployment scaled from 1 to 2 replicas without Redis leader election",
+    "failed_fixes": [
+      "Cleared SMTP retry queue (duplicates originated from two active schedulers)",
+      "Restarted worker pods"
+    ],
+    "successful_fix": "Added Redis SETNX leader lock per cron window and set scheduler replicas=1"
+  },
+  {
+    "id": "INC-023",
+    "date": "2026-11-22",
+    "service": "worker",
+    "symptom": "Image thumbnail worker failing 100% of jobs with FileNotFoundError",
+    "log_excerpt": "FileNotFoundError: [Errno 2] No such file or directory: '/tmp/work/thumb_112.png' after pod reschedule",
+    "cause": "Producer wrote upload to local ephemeral /tmp instead of object storage before enqueuing job",
+    "failed_fixes": [
+      "Increased worker retry attempts (other pods could not see producer's /tmp)",
+      "Restarted worker pods"
+    ],
+    "successful_fix": "Uploaded raw image to S3 bucket first and passed object key in job payload"
+  },
+  {
+    "id": "INC-024",
+    "date": "2026-12-08",
+    "service": "worker",
+    "symptom": "Email notification worker stalled with ConnectionRefusedError to SMTP relay",
+    "log_excerpt": "ConnectionRefusedError: [Errno 111] Connect call failed ('10.24.50.9', 587) api_key=gsk_demo_secret_12345",
+    "cause": "SMTP relay IP rotated after infra maintenance while worker kept stale hardcoded IP",
+    "failed_fixes": [
+      "Restarted worker pods (kept stale IP from ConfigMap)",
+      "Purged notification queue"
+    ],
+    "successful_fix": "Updated SMTP_HOST to internal DNS name smtp.internal.example.com instead of static IP"
+  },
+  {
+    "id": "INC-025",
+    "date": "2026-08-30",
+    "service": "billing",
+    "symptom": "Customers reporting duplicate card charges during payment processor slowdown",
+    "log_excerpt": "billing.charge: POST /v1/charges timed out at 10s; retry #2 succeeded creating second charge ch_9912 for inv_331",
+    "cause": "Missing idempotency key on billing charge retry after upstream 504 gateway timeout",
+    "failed_fixes": [
+      "Increased charge HTTP timeout from 10s to 15s (retries still lacked idempotency)",
+      "Restarted billing-api pods"
+    ],
+    "successful_fix": "Passed deterministic Idempotency-Key=inv_{invoice_id}_{attempt_window} on every charge request"
+  },
+  {
+    "id": "INC-026",
+    "date": "2026-10-15",
+    "service": "billing",
+    "symptom": "Double-billing alerts triggered after network blip with payment provider",
+    "log_excerpt": "billing.worker: retried charge for subscription sub_7741 without idempotency_key header",
+    "cause": "Missing idempotency key in subscription renewal worker retry path",
+    "failed_fixes": [
+      "Reduced worker concurrency (single worker still retried failed 504s without key)",
+      "Restarted billing cronjob"
+    ],
+    "successful_fix": "Generated stable idempotency key per billing_period_id and deduplicated pending charges in DB"
+  },
+  {
+    "id": "INC-027",
+    "date": "2026-09-20",
+    "service": "billing",
+    "symptom": "Month-end invoice generation failing for 40% of accounts with HTTP 429/500",
+    "log_excerpt": "tax_client.RateLimitError: 429 Too Many Requests from api.taxcalc.example.com during batch run",
+    "cause": "External tax calculation API rate limit exceeded because identical ZIP-code lookups were uncached",
+    "failed_fixes": [
+      "Added idempotency keys to charge calls (failures occurred before charging, during tax lookup)",
+      "Restarted billing batch job immediately (hit same 429 burst)"
+    ],
+    "successful_fix": "Enabled 24h Redis cache by (country, postal_code, product_tax_code) and added exponential backoff"
+  },
+  {
+    "id": "INC-028",
+    "date": "2026-11-10",
+    "service": "billing",
+    "symptom": "Billing webhook handler returning 500 and missing subscription activation updates",
+    "log_excerpt": "billing.webhook: WebhookSignatureError: timestamp tolerance exceeded (>300s) for event evt_5520",
+    "cause": "Webhook queue consumer delayed processing >5 minutes during traffic burst, failing strict timestamp check",
+    "failed_fixes": [
+      "Rotated webhook signing secret (newly queued events still delayed >300s)",
+      "Restarted billing-api"
+    ],
+    "successful_fix": "Verified webhook signature at ingress before enqueuing async processing"
+  },
+  {
+    "id": "INC-029",
+    "date": "2026-11-28",
+    "service": "billing",
+    "symptom": "Invoice PDF generation returning 500 for multi-currency European customers",
+    "log_excerpt": "decimal.InvalidOperation: currency_rate None for EUR->PLN on invoice inv_8821",
+    "cause": "FX rate sync cron failed silently after upstream ECB feed URL changed, leaving NULL daily rates",
+    "failed_fixes": [
+      "Retried invoice generation job (FX table still missing daily row)",
+      "Restarted billing-worker"
+    ],
+    "successful_fix": "Updated FX feed URL, backfilled rates, and added fallback to last known rate with alert"
+  },
+  {
+    "id": "INC-030",
+    "date": "2026-12-09",
+    "service": "billing",
+    "symptom": "Refund API returning 409 Conflict for valid partial refund requests",
+    "log_excerpt": "IntegrityError: duplicate key value violates unique constraint uq_refund_charge_id on partial refund",
+    "cause": "Schema migration added unique constraint on charge_id instead of (charge_id, refund_seq)",
+    "failed_fixes": [
+      "Retried refund request from admin panel",
+      "Restarted billing-api pods"
+    ],
+    "successful_fix": "Replaced unique index on charge_id with composite unique index on (charge_id, idempotency_key)"
+  }
+]
