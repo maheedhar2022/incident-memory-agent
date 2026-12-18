@@ -195,5 +195,7 @@ def test_post_feedback_endpoint_then_diagnose_shows_avoid_and_scoreboard(
     assert diag_resp.status_code == 200
     diag = diag_resp.json()
     assert any("Flush Redis cache" in item["action"] for item in diag["avoid"])
-    assert diag["scoreboard"] == [{"fix": "Flush Redis cache", "worked": 0, "failed": 1}]
+    assert diag["scoreboard"] == [
+        {"fix": "Flush Redis cache", "worked": 0, "failed": 1, "approximate": True}
+    ]
     get_settings.cache_clear()

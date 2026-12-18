@@ -31,6 +31,7 @@ def test_hindsight_retain_and_recall_use_stable_document_id() -> None:
                 document_id="INC-001",
                 text="checkout-api pool leak fixed by raising pool size",
                 context="incident",
+                scores=SimpleNamespace(semantic=0.85, keyword=12.0),
             )
         ]
     )

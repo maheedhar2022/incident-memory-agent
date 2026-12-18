@@ -21,10 +21,10 @@ def main() -> int:
     print(f"LLM_BASE_URL={settings.llm_base_url}")
     print(f"LLM_MODEL={settings.llm_model}")
 
-    if not settings.hindsight_api_key and "vectorize.io" in settings.hindsight_url:
+    if not settings.hindsight_api_key.get_secret_value() and "vectorize.io" in settings.hindsight_url:
         print("SKIP: HINDSIGHT_API_KEY not set in .env")
         return 1
-    if not settings.llm_api_key:
+    if not settings.llm_api_key.get_secret_value():
         print("SKIP: LLM_API_KEY not set in .env")
         return 1
 

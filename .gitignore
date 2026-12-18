@@ -18,6 +18,8 @@ __pycache__/
 
 # SQLite databases
 *.db
+*.db-wal
+*.db-shm
 *.sqlite
 *.sqlite3
 

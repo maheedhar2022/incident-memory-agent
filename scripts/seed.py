@@ -75,7 +75,7 @@ def seed_incidents(
 
 def main() -> int:
     settings: Settings = get_settings()
-    if not settings.hindsight_api_key and "vectorize.io" in settings.hindsight_url:
+    if not settings.hindsight_api_key.get_secret_value() and "vectorize.io" in settings.hindsight_url:
         print("ERROR: HINDSIGHT_API_KEY is not set in .env")
         return 1
 

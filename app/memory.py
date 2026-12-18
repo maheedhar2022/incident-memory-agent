@@ -28,9 +28,10 @@ class HindsightMemory:
     def client(self) -> Hindsight:
         """Lazily initialize the Hindsight client."""
         if self._client is None:
+            api_key = self.settings.hindsight_api_key.get_secret_value()
             self._client = Hindsight(
                 base_url=self.settings.hindsight_url,
-                api_key=self.settings.hindsight_api_key or None,
+                api_key=api_key or None,
                 timeout=30.0,
             )
         return self._client
@@ -50,7 +51,10 @@ class HindsightMemory:
         """
         if not self.settings.hindsight_url:
             return False, None, "HINDSIGHT_URL is not configured."
-        if "vectorize.io" in self.settings.hindsight_url and not self.settings.hindsight_api_key:
+        if (
+            "vectorize.io" in self.settings.hindsight_url
+            and not self.settings.hindsight_api_key.get_secret_value()
+        ):
             return False, None, "HINDSIGHT_API_KEY is not set for Hindsight Cloud."
         try:
             version = self.client.get_version()
@@ -105,10 +109,16 @@ class HindsightMemory:
         budget: str = "mid",
         max_tokens: int = 2048,
         tags: list[str] | None = None,
-        min_semantic: float = 0.72,
-        min_keyword: float = 8.0,
+        min_semantic: float | None = None,
+        min_keyword: float | None = None,
     ) -> list[RecalledMemory]:
         """Recall relevant incident memories from Hindsight, filtering low-relevance noise."""
+        eff_min_semantic = (
+            self.settings.min_semantic_score if min_semantic is None else min_semantic
+        )
+        eff_min_keyword = (
+            self.settings.min_keyword_score if min_keyword is None else min_keyword
+        )
         try:
             resp = self.client.recall(
                 bank_id=self.settings.bank_id,
@@ -132,9 +142,17 @@ class HindsightMemory:
             sem = getattr(scores, "semantic", None) if scores is not None else None
             kw = getattr(scores, "keyword", None) if scores is not None else None
 
-            passed = scores is None or self._is_relevant(
-                sem, kw, min_semantic=min_semantic, min_keyword=min_keyword
-            )
+            if scores is None:
+                logger.warning(
+                    "Hindsight recall result missing scores for id=%s document_id=%s; failing closed.",
+                    getattr(r, "id", ""),
+                    doc_id,
+                )
+                passed = False
+            else:
+                passed = self._is_relevant(
+                    sem, kw, min_semantic=eff_min_semantic, min_keyword=eff_min_keyword
+                )
             if passed and incident_id:
                 matched_incident_ids.add(incident_id)
 

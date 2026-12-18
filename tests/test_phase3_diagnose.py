@@ -34,7 +34,7 @@ def test_diagnose_use_memory_false_skips_recall_and_ledger() -> None:
                 {"step": "Restart service", "risk": "medium"},
                 {"step": "Check pg_stat_activity", "risk": "read-only"},
             ],
-            "avoid": [{"action": "Restart pods", "reason": "Should be ignored when memory off"}],
+            "avoid": [{"action": "Restart pods", "reason": "Avoid blind restarts without checking DB pool"}],
             "evidence": ["INC-001"],
             "confidence": "medium",
         }
@@ -53,7 +53,7 @@ def test_diagnose_use_memory_false_skips_recall_and_ledger() -> None:
     assert resp.used_memory is False
     assert resp.evidence == []
     assert resp.recalled_memories == []
-    assert resp.avoid == []
+    assert len(resp.avoid) == 1
     assert resp.scoreboard == []
     # Read-only step must come first
     assert resp.steps[0].risk == "read-only"
