@@ -2,7 +2,7 @@
 
 from fastapi import FastAPI, HTTPException
 
-from app.agent import diagnose_alert, record_feedback
+from app.agent import diagnose_alert, draft_postmortem, get_service_patterns, record_feedback
 from app.config import get_settings
 from app.ledger import OutcomeLedger
 from app.llm import GroqLLM, LLMError
@@ -13,6 +13,9 @@ from app.schemas import (
     FeedbackRequest,
     FeedbackResponse,
     HealthResponse,
+    PatternsResponse,
+    PostmortemRequest,
+    PostmortemResponse,
 )
 
 app = FastAPI(title="Incident Memory Agent", version="0.1.0")
@@ -74,5 +77,30 @@ def feedback(payload: FeedbackRequest) -> FeedbackResponse:
     ledger = OutcomeLedger(db_path=settings.ledger_db_path)
     try:
         return record_feedback(payload=payload, memory=memory, ledger=ledger)
+    finally:
+        memory.close()
+
+
+@app.get("/patterns/{service}", response_model=PatternsResponse)
+def patterns(service: str) -> PatternsResponse:
+    """Summarize recurring incident patterns for a service using Hindsight reflect."""
+    settings = get_settings()
+    memory = HindsightMemory(settings=settings)
+    try:
+        return get_service_patterns(service=service, memory=memory)
+    finally:
+        memory.close()
+
+
+@app.post("/postmortem", response_model=PostmortemResponse)
+def postmortem(payload: PostmortemRequest) -> PostmortemResponse:
+    """Draft an incident post-mortem using redacted alert, actions, and Hindsight context."""
+    settings = get_settings()
+    memory = HindsightMemory(settings=settings)
+    llm = GroqLLM(settings=settings)
+    try:
+        return draft_postmortem(payload=payload, memory=memory, llm=llm)
+    except LLMError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
     finally:
         memory.close()
