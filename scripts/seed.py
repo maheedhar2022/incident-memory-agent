@@ -12,6 +12,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from app.config import Settings, get_settings
+from app.ledger import OutcomeLedger
 from app.memory import HindsightMemory
 from app.redact import redact_text
 
@@ -82,9 +83,12 @@ def main() -> int:
     print(f"Loaded {len(incidents)} incidents from {DEFAULT_INCIDENTS_PATH}")
 
     memory = HindsightMemory(settings=settings)
+    ledger = OutcomeLedger(db_path=settings.ledger_db_path)
     try:
         count = seed_incidents(incidents, memory)
+        ledger_rows = ledger.seed_from_incidents(incidents)
         print(f"Seeded {count}/{len(incidents)} incidents into bank '{settings.bank_id}'")
+        print(f"Seeded {ledger_rows} outcome rows into ledger '{settings.ledger_db_path}'")
     finally:
         memory.close()
     return 0

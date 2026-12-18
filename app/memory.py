@@ -105,8 +105,10 @@ class HindsightMemory:
         budget: str = "mid",
         max_tokens: int = 2048,
         tags: list[str] | None = None,
+        min_semantic: float = 0.72,
+        min_keyword: float = 8.0,
     ) -> list[RecalledMemory]:
-        """Recall relevant incident memories from Hindsight."""
+        """Recall relevant incident memories from Hindsight, filtering low-relevance noise."""
         try:
             resp = self.client.recall(
                 bank_id=self.settings.bank_id,
@@ -120,15 +122,54 @@ class HindsightMemory:
 
         items: list[RecalledMemory] = []
         for r in getattr(resp, "results", []) or []:
+            doc_id = getattr(r, "document_id", None)
+            r_tags = list(getattr(r, "tags", None) or [])
+            incident_id = self._resolve_incident_id(doc_id, r_tags)
+
+            scores = getattr(r, "scores", None)
+            sem = getattr(scores, "semantic", None) if scores is not None else None
+            kw = getattr(scores, "keyword", None) if scores is not None else None
+
+            if scores is not None and not self._is_relevant(
+                sem, kw, min_semantic=min_semantic, min_keyword=min_keyword
+            ):
+                continue
+
             items.append(
                 RecalledMemory(
                     id=str(getattr(r, "id", "")),
-                    document_id=getattr(r, "document_id", None),
+                    document_id=doc_id,
+                    incident_id=incident_id,
                     text=str(getattr(r, "text", "")),
                     context=getattr(r, "context", None),
+                    tags=r_tags,
+                    semantic_score=float(sem) if sem is not None else None,
+                    keyword_score=float(kw) if kw is not None else None,
                 )
             )
         return items
+
+    @staticmethod
+    def _resolve_incident_id(doc_id: str | None, tags: list[str]) -> str | None:
+        if doc_id:
+            return doc_id
+        for tag in tags:
+            if tag.startswith(("INC-", "FB-")):
+                return tag
+        return None
+
+    @staticmethod
+    def _is_relevant(
+        semantic: float | None,
+        keyword: float | None,
+        min_semantic: float,
+        min_keyword: float,
+    ) -> bool:
+        if semantic is not None and semantic >= min_semantic:
+            return True
+        if keyword is not None and keyword >= min_keyword:
+            return True
+        return False
 
     def reflect_service(self, service: str, query: str | None = None) -> str:
         """Reflect on recurring causes and fix patterns for a service."""

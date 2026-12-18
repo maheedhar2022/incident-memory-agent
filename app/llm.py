@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import json
+import re
 import time
-from typing import Any
+from typing import Any, TypeVar
 
 from openai import OpenAI, RateLimitError
+from pydantic import BaseModel, ValidationError
 
 from app.config import Settings, get_settings
+
+TModel = TypeVar("TModel", bound=BaseModel)
+_FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
 
 
 class LLMError(RuntimeError):
@@ -85,3 +91,50 @@ class GroqLLM:
             max_tokens=256,
             temperature=0.0,
         )
+
+    def generate_json(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        schema: type[TModel],
+        max_tokens: int = 1800,
+        temperature: float = 0.1,
+    ) -> TModel:
+        """Call LLM and validate JSON against a Pydantic schema, retrying once on invalid output."""
+        raw = self.chat(
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            max_tokens=max_tokens,
+            temperature=temperature,
+        )
+        try:
+            return self._parse_schema(raw, schema)
+        except (ValidationError, ValueError) as first_err:
+            repair_prompt = (
+                "Your previous response was not valid JSON matching the required schema.\n"
+                f"Validation error: {first_err}\n"
+                f"Previous output:\n{raw[:1200]}\n\n"
+                "Return ONLY valid JSON matching the schema, with no markdown fences or extra text."
+            )
+            repaired = self.chat(
+                system_prompt=system_prompt,
+                user_prompt=repair_prompt,
+                max_tokens=max_tokens,
+                temperature=0.0,
+            )
+            try:
+                return self._parse_schema(repaired, schema)
+            except (ValidationError, ValueError) as second_err:
+                raise LLMError(f"LLM returned invalid JSON after retry: {second_err}") from second_err
+
+    @staticmethod
+    def _parse_schema(raw: str, schema: type[TModel]) -> TModel:
+        cleaned = _FENCE_RE.sub("", raw.strip()).strip()
+        try:
+            return schema.model_validate_json(cleaned)
+        except (ValidationError, json.JSONDecodeError):
+            start = cleaned.find("{")
+            end = cleaned.rfind("}")
+            if start != -1 and end > start:
+                return schema.model_validate_json(cleaned[start : end + 1])
+            raise

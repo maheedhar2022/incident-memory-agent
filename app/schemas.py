@@ -28,8 +28,20 @@ class ScoreboardEntry(BaseModel):
 class RecalledMemory(BaseModel):
     id: str
     document_id: str | None = None
+    incident_id: str | None = None
     text: str
     context: str | None = None
+    tags: list[str] = Field(default_factory=list)
+    semantic_score: float | None = None
+    keyword_score: float | None = None
+
+
+class LLMDiagnosisOutput(BaseModel):
+    likely_cause: str = Field(..., min_length=1)
+    steps: list[DiagnoseStep] = Field(default_factory=list)
+    avoid: list[AvoidItem] = Field(default_factory=list)
+    evidence: list[str] = Field(default_factory=list)
+    confidence: Literal["low", "medium", "high"] = "low"
 
 
 class DiagnoseResponse(BaseModel):
