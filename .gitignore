@@ -26,3 +26,11 @@ __pycache__/
 # OS / Editor
 .DS_Store
 Thumbs.db
+
+# Local agent/Band artifacts, keys, logs, and temp files
+.band/
+*.pem
+*.key
+*.log
+*.tmp
+

@@ -340,13 +340,13 @@ class OutcomeLedger:
                 )
                 SELECT
                     MIN(o.fix_label) AS fix,
-                    SUM(CASE WHEN o.worked = 1 THEN 1 ELSE 0 END) AS worked,
-                    SUM(CASE WHEN o.worked = 0 THEN 1 ELSE 0 END) AS failed
+                    SUM(CASE WHEN o.worked = 1 THEN 1 ELSE 0 END) AS worked_count,
+                    SUM(CASE WHEN o.worked = 0 THEN 1 ELSE 0 END) AS failed_count
                 FROM outcomes o
                 INNER JOIN matched_keys mk ON o.fix_key = mk.fix_key
                 WHERE o.service = ?
                 GROUP BY o.fix_key
-                ORDER BY (worked + failed) DESC, worked DESC, fix ASC
+                ORDER BY (worked_count + failed_count) DESC, worked_count DESC, fix ASC
                 LIMIT ?
             """
             params: tuple[Any, ...] = (*id_list, service, service, limit)
@@ -359,12 +359,12 @@ class OutcomeLedger:
                 )
                 SELECT
                     MIN(o.fix_label) AS fix,
-                    SUM(CASE WHEN o.worked = 1 THEN 1 ELSE 0 END) AS worked,
-                    SUM(CASE WHEN o.worked = 0 THEN 1 ELSE 0 END) AS failed
+                    SUM(CASE WHEN o.worked = 1 THEN 1 ELSE 0 END) AS worked_count,
+                    SUM(CASE WHEN o.worked = 0 THEN 1 ELSE 0 END) AS failed_count
                 FROM outcomes o
                 INNER JOIN matched_keys mk ON o.fix_key = mk.fix_key
                 GROUP BY o.fix_key
-                ORDER BY (worked + failed) DESC, worked DESC, fix ASC
+                ORDER BY (worked_count + failed_count) DESC, worked_count DESC, fix ASC
                 LIMIT ?
             """
             params = (*id_list, limit)
@@ -374,6 +374,162 @@ class OutcomeLedger:
                 rows = conn.execute(sql, params).fetchall()
 
         return [
-            ScoreboardEntry(fix=row["fix"], worked=int(row["worked"]), failed=int(row["failed"]))
+            ScoreboardEntry(
+                fix=row["fix"],
+                worked=int(row["worked_count"]),
+                failed=int(row["failed_count"]),
+            )
             for row in rows
         ]
+
+    def list_outcomes(
+        self,
+        *,
+        service: str | None = None,
+        worked: bool | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
+        """Return recent outcome rows without payload_json, newest first."""
+        clauses: list[str] = []
+        params: list[Any] = []
+        if service is not None:
+            clauses.append("service = ?")
+            params.append(service)
+        if worked is not None:
+            clauses.append("worked = ?")
+            params.append(1 if worked else 0)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = f"""
+            SELECT doc_key, incident_id, service, fix_label, worked, notes, synced, created_at
+            FROM outcomes
+            {where_sql}
+            ORDER BY id DESC
+            LIMIT ? OFFSET ?
+        """
+        params.extend([limit, offset])
+        with closing(self._connect()) as conn:
+            rows = conn.execute(sql, tuple(params)).fetchall()
+        return [
+            {
+                "doc_key": str(row["doc_key"]),
+                "incident_id": str(row["incident_id"]),
+                "service": str(row["service"]),
+                "fix_label": str(row["fix_label"]),
+                "worked": bool(row["worked"]),
+                "notes": str(row["notes"]),
+                "synced": bool(row["synced"]),
+                "created_at": str(row["created_at"]),
+            }
+            for row in rows
+        ]
+
+    def count_outcomes(
+        self,
+        *,
+        service: str | None = None,
+        worked: bool | None = None,
+    ) -> int:
+        """Return total number of outcomes matching optional filters."""
+        clauses: list[str] = []
+        params: list[Any] = []
+        if service is not None:
+            clauses.append("service = ?")
+            params.append(service)
+        if worked is not None:
+            clauses.append("worked = ?")
+            params.append(1 if worked else 0)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = f"SELECT COUNT(*) AS cnt FROM outcomes {where_sql}"
+        with closing(self._connect()) as conn:
+            row = conn.execute(sql, tuple(params)).fetchone()
+        return int(row["cnt"]) if row is not None else 0
+
+    def get_global_scoreboard(
+        self,
+        *,
+        service: str | None = None,
+        limit: int = 20,
+    ) -> list[ScoreboardEntry]:
+        """Return exact worked/failed counts grouped by fix_key across all outcomes."""
+        params: list[Any] = []
+        where_sql = ""
+        if service is not None:
+            where_sql = "WHERE service = ?"
+            params.append(service)
+        sql = f"""
+            SELECT
+                MIN(fix_label) AS fix,
+                SUM(CASE WHEN worked = 1 THEN 1 ELSE 0 END) AS worked_count,
+                SUM(CASE WHEN worked = 0 THEN 1 ELSE 0 END) AS failed_count
+            FROM outcomes
+            {where_sql}
+            GROUP BY fix_key
+            ORDER BY (worked_count + failed_count) DESC, worked_count DESC, fix ASC
+            LIMIT ?
+        """
+        params.append(limit)
+        with closing(self._connect()) as conn:
+            rows = conn.execute(sql, tuple(params)).fetchall()
+        return [
+            ScoreboardEntry(
+                fix=str(row["fix"]),
+                worked=int(row["worked_count"]),
+                failed=int(row["failed_count"]),
+                approximate=True,
+            )
+            for row in rows
+        ]
+
+    def get_overview_stats(self) -> dict[str, Any]:
+        """Return aggregate outcome counts and per-service success rates."""
+        with closing(self._connect()) as conn:
+            totals = conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS total_outcomes,
+                    COALESCE(SUM(CASE WHEN worked = 1 THEN 1 ELSE 0 END), 0) AS worked_count,
+                    COALESCE(SUM(CASE WHEN worked = 0 THEN 1 ELSE 0 END), 0) AS failed_count,
+                    COALESCE(SUM(CASE WHEN synced = 0 THEN 1 ELSE 0 END), 0) AS unsynced_count,
+                    COUNT(DISTINCT incident_id) AS distinct_incidents
+                FROM outcomes
+                """
+            ).fetchone()
+            service_rows = conn.execute(
+                """
+                SELECT
+                    service,
+                    COALESCE(SUM(CASE WHEN worked = 1 THEN 1 ELSE 0 END), 0) AS worked,
+                    COALESCE(SUM(CASE WHEN worked = 0 THEN 1 ELSE 0 END), 0) AS failed,
+                    COUNT(*) AS total
+                FROM outcomes
+                GROUP BY service
+                ORDER BY total DESC, service ASC
+                """
+            ).fetchall()
+
+        services: list[dict[str, Any]] = []
+        for row in service_rows:
+            worked = int(row["worked"])
+            failed = int(row["failed"])
+            total = int(row["total"])
+            success_rate = round((worked / total) * 100.0, 1) if total > 0 else 0.0
+            services.append(
+                {
+                    "service": str(row["service"]),
+                    "worked": worked,
+                    "failed": failed,
+                    "total": total,
+                    "success_rate": success_rate,
+                }
+            )
+
+        return {
+            "total_outcomes": int(totals["total_outcomes"]) if totals else 0,
+            "worked_count": int(totals["worked_count"]) if totals else 0,
+            "failed_count": int(totals["failed_count"]) if totals else 0,
+            "unsynced_count": int(totals["unsynced_count"]) if totals else 0,
+            "distinct_incidents": int(totals["distinct_incidents"]) if totals else 0,
+            "services": services,
+        }
+

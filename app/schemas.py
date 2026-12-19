@@ -69,6 +69,10 @@ class RecalledMemory(BaseModel):
     tags: list[str] = Field(default_factory=list)
     semantic_score: float | None = None
     keyword_score: float | None = None
+    fact_type: str | None = None
+    final_score: float | None = None
+    reranker_score: float | None = None
+    occurred_start: str | None = None
 
 
 class LLMDiagnosisOutput(BaseModel):
@@ -184,3 +188,143 @@ class HealthResponse(BaseModel):
     llm_configured: bool
     bank_id: str
     warning: str | None = None
+
+
+class ServiceStat(BaseModel):
+    service: str
+    worked: int = 0
+    failed: int = 0
+    total: int = 0
+    success_rate: float = 0.0
+
+
+class OutcomeRecord(BaseModel):
+    doc_key: str
+    incident_id: str
+    service: str
+    fix_label: str
+    worked: bool
+    notes: str = ""
+    synced: bool = True
+    created_at: str
+
+
+class OverviewResponse(BaseModel):
+    hindsight_ok: bool
+    llm_configured: bool
+    ledger_ok: bool
+    incidents_count: int = 0
+    total_outcomes: int = 0
+    worked_count: int = 0
+    failed_count: int = 0
+    unsynced_count: int = 0
+    distinct_incidents: int = 0
+    services: list[ServiceStat] = Field(default_factory=list)
+    top_worked: list[ScoreboardEntry] = Field(default_factory=list)
+    top_failed: list[ScoreboardEntry] = Field(default_factory=list)
+    recent_outcomes: list[OutcomeRecord] = Field(default_factory=list)
+    warning: str | None = None
+
+
+class IncidentRecord(BaseModel):
+    id: str
+    date: str = ""
+    service: str
+    symptom: str = ""
+    log_excerpt: str = ""
+    cause: str = ""
+    failed_fixes: list[str] = Field(default_factory=list)
+    successful_fix: str = ""
+
+
+class IncidentsResponse(BaseModel):
+    incidents: list[IncidentRecord] = Field(default_factory=list)
+    total: int = 0
+    warning: str | None = None
+
+
+class OutcomesResponse(BaseModel):
+    outcomes: list[OutcomeRecord] = Field(default_factory=list)
+    total: int = 0
+    warning: str | None = None
+
+
+class ScoreboardResponse(BaseModel):
+    entries: list[ScoreboardEntry] = Field(default_factory=list)
+    service: str | None = None
+    warning: str | None = None
+
+
+MemoryFactType = Literal["world", "experience", "observation"]
+
+
+class MemoryItem(BaseModel):
+    id: str
+    text: str
+    fact_type: str | None = None
+    document_id: str | None = None
+    context: str | None = None
+    tags: list[str] = Field(default_factory=list)
+    entities: list[str] = Field(default_factory=list)
+    proof_count: int | None = None
+    occurred_start: str | None = None
+    mentioned_at: str | None = None
+    state: str | None = None
+
+
+class MemoriesResponse(BaseModel):
+    items: list[MemoryItem] = Field(default_factory=list)
+    total: int = 0
+    fact_type: MemoryFactType | None = None
+    service: str | None = None
+    warning: str | None = None
+
+
+class MemoryCountsResponse(BaseModel):
+    world: int = 0
+    experience: int = 0
+    observation: int = 0
+    total: int = 0
+    warning: str | None = None
+
+
+class MemoryRecallRequest(BaseModel):
+    query: str = Field(..., min_length=1, max_length=2000)
+    service: str | None = Field(default=None)
+    fact_types: list[MemoryFactType] | None = None
+    budget: Literal["low", "mid", "high"] = "mid"
+    max_tokens: int = Field(default=2048, ge=128, le=4096)
+    prefer_observations: bool | None = None
+
+    @field_validator("query")
+    @classmethod
+    def validate_query(cls, value: str) -> str:
+        return _strip_required_text(value)
+
+    @field_validator("service")
+    @classmethod
+    def validate_service(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return _validate_service(value)
+
+
+class MemoryRecallStep(BaseModel):
+    stage: str
+    label: str
+    detail: str
+
+
+class MemoryRecallResponse(BaseModel):
+    query: str
+    redacted_query: str
+    fact_types_requested: list[MemoryFactType] = Field(default_factory=list)
+    total_raw: int = 0
+    total_kept: int = 0
+    filtered_out: int = 0
+    results: list[RecalledMemory] = Field(default_factory=list)
+    steps: list[MemoryRecallStep] = Field(default_factory=list)
+    trace_available: bool = False
+    used_memory: bool = True
+    warning: str | None = None
+

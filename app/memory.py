@@ -8,7 +8,7 @@ from typing import Any
 from hindsight_client import Hindsight
 
 from app.config import Settings, get_settings
-from app.schemas import RecalledMemory
+from app.schemas import MemoryItem, RecalledMemory
 
 logger = logging.getLogger(__name__)
 
@@ -111,6 +111,9 @@ class HindsightMemory:
         tags: list[str] | None = None,
         min_semantic: float | None = None,
         min_keyword: float | None = None,
+        types: list[str] | None = None,
+        trace: bool = False,
+        prefer_observations: bool | None = None,
     ) -> list[RecalledMemory]:
         """Recall relevant incident memories from Hindsight, filtering low-relevance noise."""
         eff_min_semantic = (
@@ -119,21 +122,172 @@ class HindsightMemory:
         eff_min_keyword = (
             self.settings.min_keyword_score if min_keyword is None else min_keyword
         )
+        call_kwargs: dict[str, Any] = {
+            "bank_id": self.settings.bank_id,
+            "query": query,
+            "budget": budget,
+            "max_tokens": max_tokens,
+            "tags": tags,
+        }
+        if types is not None:
+            call_kwargs["types"] = types
+        if trace:
+            call_kwargs["trace"] = True
+        if prefer_observations is not None:
+            call_kwargs["prefer_observations"] = prefer_observations
         try:
-            resp = self.client.recall(
-                bank_id=self.settings.bank_id,
-                query=query,
-                budget=budget,
-                max_tokens=max_tokens,
-                tags=tags,
-            )
+            resp = self.client.recall(**call_kwargs)
         except Exception as exc:
             raise HindsightUnavailableError(f"Hindsight recall failed: {exc}") from exc
 
+        kept, _ = self._filter_recall_response(
+            resp,
+            min_semantic=eff_min_semantic,
+            min_keyword=eff_min_keyword,
+        )
+        return kept
+
+    def recall_with_trace(
+        self,
+        query: str,
+        *,
+        tags: list[str] | None = None,
+        types: list[str] | None = None,
+        budget: str = "mid",
+        max_tokens: int = 2048,
+        prefer_observations: bool | None = None,
+        min_semantic: float | None = None,
+        min_keyword: float | None = None,
+    ) -> dict[str, Any]:
+        """Recall memories with trace enabled and return kept results plus filter counts."""
+        eff_min_semantic = (
+            self.settings.min_semantic_score if min_semantic is None else min_semantic
+        )
+        eff_min_keyword = (
+            self.settings.min_keyword_score if min_keyword is None else min_keyword
+        )
+        call_kwargs: dict[str, Any] = {
+            "bank_id": self.settings.bank_id,
+            "query": query,
+            "budget": budget,
+            "max_tokens": max_tokens,
+            "tags": tags,
+            "trace": True,
+        }
+        if types is not None:
+            call_kwargs["types"] = types
+        if prefer_observations is not None:
+            call_kwargs["prefer_observations"] = prefer_observations
+        try:
+            resp = self.client.recall(**call_kwargs)
+        except Exception as exc:
+            raise HindsightUnavailableError(f"Hindsight recall failed: {exc}") from exc
+
+        kept, total_raw = self._filter_recall_response(
+            resp,
+            min_semantic=eff_min_semantic,
+            min_keyword=eff_min_keyword,
+        )
+        total_kept = len(kept)
+        return {
+            "results": kept,
+            "total_raw": total_raw,
+            "total_kept": total_kept,
+            "filtered_out": total_raw - total_kept,
+            "trace_available": getattr(resp, "trace", None) is not None,
+        }
+
+    def list_memories(
+        self,
+        *,
+        fact_type: str | None = None,
+        tags: list[str] | None = None,
+        search_query: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[list[MemoryItem], int]:
+        """List stored memory units from Hindsight."""
+        try:
+            resp = self.client.list_memories(
+                bank_id=self.settings.bank_id,
+                type=fact_type,
+                search_query=search_query,
+                limit=limit,
+                offset=offset,
+                tags=tags,
+            )
+        except Exception as exc:
+            raise HindsightUnavailableError(f"Hindsight list_memories failed: {exc}") from exc
+
+        raw_items = getattr(resp, "items", None) or []
+        items: list[MemoryItem] = []
+        for item in raw_items:
+            raw_fact_type = getattr(item, "fact_type", None) or None
+            doc_id = getattr(item, "document_id", None) or None
+            context = getattr(item, "context", None) or None
+            r_tags = [str(t) for t in (getattr(item, "tags", None) or [])]
+            entities = self._parse_entities(getattr(item, "entities", None))
+            proof_count = getattr(item, "proof_count", None)
+            occurred_start = (
+                getattr(item, "occurred_start", None)
+                or getattr(item, "var_date", None)
+                or None
+            )
+            mentioned_at = getattr(item, "mentioned_at", None) or None
+            state = getattr(item, "state", None) or None
+            items.append(
+                MemoryItem(
+                    id=str(getattr(item, "id", "")),
+                    text=str(getattr(item, "text", "")),
+                    fact_type=str(raw_fact_type) if raw_fact_type else None,
+                    document_id=str(doc_id) if doc_id else None,
+                    context=str(context) if context else None,
+                    tags=r_tags,
+                    entities=entities,
+                    proof_count=int(proof_count) if proof_count is not None else None,
+                    occurred_start=str(occurred_start) if occurred_start else None,
+                    mentioned_at=str(mentioned_at) if mentioned_at else None,
+                    state=str(state) if state else None,
+                )
+            )
+        total = getattr(resp, "total", None)
+        return items, int(total) if total is not None else len(items)
+
+    def get_memory_counts(self) -> dict[str, int]:
+        """Return memory unit counts across world, experience, and observation types."""
+        counts: dict[str, int] = {}
+        for fact_type in ("world", "experience", "observation"):
+            try:
+                resp = self.client.list_memories(
+                    bank_id=self.settings.bank_id,
+                    type=fact_type,
+                    limit=1,
+                )
+            except Exception as exc:
+                raise HindsightUnavailableError(
+                    f"Hindsight list_memories count failed for {fact_type}: {exc}"
+                ) from exc
+            total = getattr(resp, "total", None)
+            counts[fact_type] = (
+                int(total)
+                if total is not None
+                else len(getattr(resp, "items", None) or [])
+            )
+        counts["total"] = counts["world"] + counts["experience"] + counts["observation"]
+        return counts
+
+    def _filter_recall_response(
+        self,
+        resp: Any,
+        *,
+        min_semantic: float,
+        min_keyword: float,
+    ) -> tuple[list[RecalledMemory], int]:
+        raw_results = getattr(resp, "results", []) or []
         candidates: list[tuple[RecalledMemory, bool]] = []
         matched_incident_ids: set[str] = set()
 
-        for r in getattr(resp, "results", []) or []:
+        for r in raw_results:
             doc_id = getattr(r, "document_id", None)
             r_tags = list(getattr(r, "tags", None) or [])
             incident_id = self._resolve_incident_id(doc_id, r_tags)
@@ -141,6 +295,10 @@ class HindsightMemory:
             scores = getattr(r, "scores", None)
             sem = getattr(scores, "semantic", None) if scores is not None else None
             kw = getattr(scores, "keyword", None) if scores is not None else None
+            final_score = getattr(scores, "final", None) if scores is not None else None
+            reranker_score = getattr(scores, "reranker", None) if scores is not None else None
+            fact_type = getattr(r, "type", None) or None
+            occurred_start = getattr(r, "occurred_start", None) or None
 
             if scores is None:
                 logger.warning(
@@ -151,7 +309,7 @@ class HindsightMemory:
                 passed = False
             else:
                 passed = self._is_relevant(
-                    sem, kw, min_semantic=eff_min_semantic, min_keyword=eff_min_keyword
+                    sem, kw, min_semantic=min_semantic, min_keyword=min_keyword
                 )
             if passed and incident_id:
                 matched_incident_ids.add(incident_id)
@@ -165,14 +323,29 @@ class HindsightMemory:
                 tags=r_tags,
                 semantic_score=float(sem) if sem is not None else None,
                 keyword_score=float(kw) if kw is not None else None,
+                fact_type=str(fact_type) if fact_type else None,
+                final_score=float(final_score) if final_score is not None else None,
+                reranker_score=float(reranker_score) if reranker_score is not None else None,
+                occurred_start=str(occurred_start) if occurred_start else None,
             )
             candidates.append((mem, passed))
 
-        return [
+        kept = [
             mem
             for mem, passed in candidates
             if passed or (mem.incident_id is not None and mem.incident_id in matched_incident_ids)
         ]
+        return kept, len(raw_results)
+
+    @staticmethod
+    def _parse_entities(raw_entities: Any) -> list[str]:
+        if not raw_entities:
+            return []
+        if isinstance(raw_entities, str):
+            return [part.strip() for part in raw_entities.split(",") if part.strip()]
+        if isinstance(raw_entities, (list, tuple)):
+            return [str(part).strip() for part in raw_entities if str(part).strip()]
+        return []
 
     @staticmethod
     def _resolve_incident_id(doc_id: str | None, tags: list[str]) -> str | None:
