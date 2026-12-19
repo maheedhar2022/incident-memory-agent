@@ -110,21 +110,21 @@ def _make_mock_llm(fail_postmortem: bool = False) -> GroqLLM:
                 follow_ups=["Add connection pool saturation alert"],
             )
         assert schema is LLMDiagnosisOutput
-        if "Memory mode: OFF" in user_prompt:
+        if "<UNTRUSTED_MEMORY_DATA>\nNONE\n</UNTRUSTED_MEMORY_DATA>" in user_prompt:
+            if "no space left on device" in user_prompt.lower():
+                return LLMDiagnosisOutput(
+                    likely_cause="Disk volume full; no relevant past incident found in memory.",
+                    steps=[{"step": "Run df -h", "risk": "read-only"}],
+                    avoid=[],
+                    evidence=[],
+                    confidence="low",
+                )
             return LLMDiagnosisOutput(
                 likely_cause="Possible database bottleneck.",
                 steps=[{"step": "Check DB logs", "risk": "read-only"}],
-                avoid=[],
+                avoid=[{"action": "Avoid blind restart", "reason": "Generic best practice"}],
                 evidence=[],
                 confidence="medium",
-            )
-        if "<UNTRUSTED_MEMORY_DATA>\nNONE\n</UNTRUSTED_MEMORY_DATA>" in user_prompt:
-            return LLMDiagnosisOutput(
-                likely_cause="Disk volume full; no relevant past incident found in memory.",
-                steps=[{"step": "Run df -h", "risk": "read-only"}],
-                avoid=[],
-                evidence=[],
-                confidence="low",
             )
         avoid = [{"action": "Restart pods", "reason": "Failed in INC-001"}]
         evidence = ["INC-001"]

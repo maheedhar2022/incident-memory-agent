@@ -146,6 +146,13 @@ class FeedbackResponse(BaseModel):
     warning: str | None = None
 
 
+class FeedbackRetryResponse(BaseModel):
+    attempted: int = 0
+    synced: int = 0
+    failed: int = 0
+    warning: str | None = None
+
+
 class PatternsResponse(BaseModel):
     service: str
     summary: str

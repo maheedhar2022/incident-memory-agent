@@ -9,9 +9,14 @@ import streamlit as st
 from ui_theme import page_header, render_card, render_status_card
 
 ApiGetFn = Callable[[str], tuple[dict[str, Any] | None, str | None]]
+ApiPostFn = Callable[[str, dict[str, Any]], tuple[dict[str, Any] | None, str | None]]
 
 
-def render(api_get: ApiGetFn, default_api_url: str) -> None:
+def render(
+    api_get: ApiGetFn,
+    default_api_url: str,
+    api_post: ApiPostFn | None = None,
+) -> None:
     """Render system status cards, technical details, and session-only connection settings."""
     page_header(
         "Status & Settings",
@@ -70,6 +75,36 @@ def render(api_get: ApiGetFn, default_api_url: str) -> None:
         st.markdown(f"- **Memory service version:** `{hs_ver or 'unavailable'}`")
         st.markdown(f"- **Outcomes waiting to sync:** `{unsynced if unsynced is not None else 'unavailable'}`")
 
+    retry_flash = st.session_state.pop("retry_flash", None)
+    if retry_flash:
+        level, msg = retry_flash
+        if level == "success":
+            st.success(str(msg))
+        else:
+            st.warning(str(msg))
+
+    if isinstance(unsynced, int) and unsynced > 0 and api_post is not None:
+        if st.button(f"Retry {unsynced} unsynced outcome{'s' if unsynced != 1 else ''}", key="retry_unsynced_btn"):
+            with st.spinner("Syncing pending outcomes to Hindsight..."):
+                retry_res, retry_err = api_post("/feedback/retry", {})
+            if retry_err:
+                st.session_state["retry_flash"] = ("warning", f"Sync failed: {retry_err}")
+            elif retry_res:
+                synced_n = int(retry_res.get("synced", 0))
+                attempted_n = int(retry_res.get("attempted", 0))
+                warn_text = retry_res.get("warning")
+                if warn_text:
+                    st.session_state["retry_flash"] = (
+                        "warning",
+                        f"Synced {synced_n}/{attempted_n} outcome(s). {warn_text}",
+                    )
+                else:
+                    st.session_state["retry_flash"] = (
+                        "success",
+                        f"Synced {synced_n}/{attempted_n} pending outcome(s) to Hindsight.",
+                    )
+            st.rerun()
+
     st.divider()
     st.markdown("### Connection settings (this session only)")
     st.caption("Values entered here stay in your browser session memory and are never saved to disk.")
@@ -99,10 +134,13 @@ def render(api_get: ApiGetFn, default_api_url: str) -> None:
 
     if save_clicked:
         cleaned_url = url_input.strip().rstrip("/") or default_api_url
-        st.session_state["api_url"] = cleaned_url
-        st.session_state["api_key"] = key_input.strip()
-        st.session_state["settings_flash"] = "Session connection settings updated."
-        st.rerun()
+        if not cleaned_url.startswith(("http://", "https://")):
+            st.error("Backend API URL must start with http:// or https://")
+        else:
+            st.session_state["api_url"] = cleaned_url
+            st.session_state["api_key"] = key_input.strip()
+            st.session_state["settings_flash"] = "Session connection settings updated."
+            st.rerun()
 
     if clear_clicked:
         st.session_state["api_key"] = ""

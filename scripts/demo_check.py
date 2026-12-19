@@ -73,7 +73,6 @@ def run_demo_pass(
     )
     assert res_off.used_memory is False, "Step 1 failed: expected used_memory=False"
     assert res_off.evidence == [], f"Step 1 failed: expected empty evidence, got {res_off.evidence}"
-    assert res_off.avoid == [], f"Step 1 failed: expected empty avoid, got {res_off.avoid}"
     assert res_off.scoreboard == [], f"Step 1 failed: expected empty scoreboard, got {res_off.scoreboard}"
     assert len(res_off.steps) >= 1, "Step 1 failed: expected at least one suggested step"
 

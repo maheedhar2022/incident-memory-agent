@@ -14,7 +14,13 @@ from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
 
-from app.agent import diagnose_alert, draft_postmortem, get_service_patterns, record_feedback
+from app.agent import (
+    diagnose_alert,
+    draft_postmortem,
+    get_service_patterns,
+    record_feedback,
+    retry_unsynced_feedback,
+)
 from app.config import PROJECT_ROOT, get_settings
 from app.ledger import OutcomeLedger
 from app.llm import GroqLLM, LLMError
@@ -26,6 +32,7 @@ from app.schemas import (
     DiagnoseResponse,
     FeedbackRequest,
     FeedbackResponse,
+    FeedbackRetryResponse,
     HealthResponse,
     IncidentRecord,
     IncidentsResponse,
@@ -235,6 +242,10 @@ def diagnose(
             return result.model_copy(update={"warning": warning})
         return result
     except LLMError as exc:
+        if not llm.is_configured and str(exc) == "LLM_API_KEY is not configured.":
+            raise HTTPException(
+                status_code=503, detail="LLM_API_KEY is not configured."
+            ) from exc
         logger.exception("LLM failure in /diagnose: %s", exc)
         raise HTTPException(status_code=502, detail="Upstream LLM request failed.") from exc
 
@@ -252,6 +263,36 @@ def feedback(
         return record_feedback(payload=payload, memory=memory, ledger=ledger)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post(
+    "/feedback/retry",
+    response_model=FeedbackRetryResponse,
+    dependencies=[Depends(require_api_key)],
+)
+@limiter.limit(_get_rate_limit)
+def feedback_retry(
+    request: Request,
+    memory: HindsightMemory = Depends(get_memory),
+    ledger: OutcomeLedger | None = Depends(get_ledger),
+) -> FeedbackRetryResponse:
+    """Replay unsynced local ledger feedback rows into Hindsight."""
+    if ledger is None:
+        return FeedbackRetryResponse(warning="Outcome ledger unavailable.")
+    try:
+        counts = retry_unsynced_feedback(memory=memory, ledger=ledger)
+    except sqlite3.Error as exc:
+        logger.warning("Ledger query failed in /feedback/retry: %s", exc)
+        return FeedbackRetryResponse(warning="Outcome ledger unavailable.")
+    warning: str | None = None
+    if counts["failed"] > 0:
+        warning = f"{counts['failed']} outcome(s) could not be synced to Hindsight yet."
+    return FeedbackRetryResponse(
+        attempted=counts["attempted"],
+        synced=counts["synced"],
+        failed=counts["failed"],
+        warning=warning,
+    )
 
 
 @app.get(
@@ -281,6 +322,10 @@ def postmortem(
     try:
         return draft_postmortem(payload=payload, memory=memory, llm=llm)
     except LLMError as exc:
+        if not llm.is_configured and str(exc) == "LLM_API_KEY is not configured.":
+            raise HTTPException(
+                status_code=503, detail="LLM_API_KEY is not configured."
+            ) from exc
         logger.exception("LLM failure in /postmortem: %s", exc)
         raise HTTPException(status_code=502, detail="Upstream LLM request failed.") from exc
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 from pathlib import Path
@@ -73,17 +74,30 @@ def seed_incidents(
     return retained_count
 
 
-def main() -> int:
-    settings: Settings = get_settings()
-    if not settings.hindsight_api_key.get_secret_value() and "vectorize.io" in settings.hindsight_url:
-        print("ERROR: HINDSIGHT_API_KEY is not set in .env")
-        return 1
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Seed synthetic incidents into Hindsight and/or SQLite ledger.")
+    parser.add_argument(
+        "--ledger-only",
+        action="store_true",
+        help="Seed only the local SQLite outcome ledger without calling Hindsight.",
+    )
+    args = parser.parse_args(argv)
 
+    settings: Settings = get_settings()
     incidents = load_incidents()
     print(f"Loaded {len(incidents)} incidents from {DEFAULT_INCIDENTS_PATH}")
 
-    memory = HindsightMemory(settings=settings)
     ledger = OutcomeLedger(db_path=settings.ledger_db_path)
+    if args.ledger_only:
+        ledger_rows = ledger.seed_from_incidents(incidents)
+        print(f"Seeded {ledger_rows} outcome rows into ledger '{settings.ledger_db_path}'")
+        return 0
+
+    if not settings.hindsight_api_key.get_secret_value() and "vectorize.io" in settings.hindsight_url:
+        print("ERROR: HINDSIGHT_API_KEY is not set in .env (use --ledger-only to seed SQLite only)")
+        return 1
+
+    memory = HindsightMemory(settings=settings)
     try:
         count = seed_incidents(incidents, memory)
         ledger_rows = ledger.seed_from_incidents(incidents)
