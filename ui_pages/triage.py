@@ -179,6 +179,11 @@ def render(
         if col.button(label, use_container_width=True):
             st.session_state["pending_alert_input"] = text
             st.session_state["selected_service"] = svc
+            st.session_state["pending_fb_service"] = svc
+            st.session_state.pop("single_result", None)
+            st.session_state.pop("compare_results", None)
+            st.session_state.pop("diagnosed_alert", None)
+            st.session_state.pop("last_feedback", None)
             st.rerun()
 
     svc_options = ["Auto-detect", *services]
@@ -216,15 +221,18 @@ def render(
         st.warning("Please enter an alert or log excerpt before checking.")
 
     if run_single and alert_text.strip():
+        st.session_state.pop("last_feedback", None)
         with st.spinner("Checking this alert..."):
             res, err = api_post("/diagnose", _build_payload(use_memory))
         if err:
             st.error(err)
         else:
             st.session_state["single_result"] = res
+            st.session_state["diagnosed_alert"] = alert_text.strip()
             st.session_state.pop("compare_results", None)
 
     if run_compare and alert_text.strip():
+        st.session_state.pop("last_feedback", None)
         with st.spinner("Comparing advice without vs with past memory..."):
             res_off, err_off = api_post("/diagnose", _build_payload(False))
             res_on, err_on = api_post("/diagnose", _build_payload(True))
@@ -232,6 +240,7 @@ def render(
             st.error(err_off or err_on)
         else:
             st.session_state["compare_results"] = (res_off, res_on)
+            st.session_state["diagnosed_alert"] = alert_text.strip()
             st.session_state.pop("single_result", None)
 
     # Step 2
@@ -254,18 +263,24 @@ def render(
     st.caption("Tell the app whether a fix worked or failed so future alerts learn from it.")
 
     latest_evidence: list[str] = []
-    if "compare_results" in st.session_state:
-        latest_evidence = st.session_state["compare_results"][1].get("evidence") or []
-    elif "single_result" in st.session_state:
-        latest_evidence = st.session_state["single_result"].get("evidence") or []
+    if alert_text.strip() == st.session_state.get("diagnosed_alert"):
+        if "compare_results" in st.session_state:
+            latest_evidence = st.session_state["compare_results"][1].get("evidence") or []
+        elif "single_result" in st.session_state:
+            latest_evidence = st.session_state["single_result"].get("evidence") or []
 
     default_svc = st.session_state.get("selected_service", services[0])
-    default_svc_idx = services.index(default_svc) if default_svc in services else 0
+    if "pending_fb_service" in st.session_state:
+        pending_svc = st.session_state.pop("pending_fb_service")
+        if pending_svc in services:
+            st.session_state["fb_service"] = pending_svc
+    if "fb_service" not in st.session_state or st.session_state["fb_service"] not in services:
+        st.session_state["fb_service"] = default_svc if default_svc in services else services[0]
 
     with st.form("outcome_form"):
         f_col1, f_col2 = st.columns(2)
         with f_col1:
-            fb_service = st.selectbox("Service", services, index=default_svc_idx)
+            fb_service = st.selectbox("Service", services, key="fb_service")
             fb_action = st.text_input(
                 "Action taken",
                 placeholder="e.g. Restarted checkout-api pods or Rotated /var/log",
@@ -346,9 +361,11 @@ def render(
                     st.error(re_err)
                 elif re_res:
                     st.session_state["single_result"] = re_res
+                    st.session_state["diagnosed_alert"] = alert_text.strip()
                     if "compare_results" in st.session_state:
                         prev_off, _ = st.session_state["compare_results"]
                         st.session_state["compare_results"] = (prev_off, re_res)
-                    last_fb["refreshed"] = True
-                    st.session_state["last_feedback"] = last_fb
+                    if re_res.get("used_memory"):
+                        last_fb["refreshed"] = True
+                        st.session_state["last_feedback"] = last_fb
                     st.rerun()

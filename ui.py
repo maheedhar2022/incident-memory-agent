@@ -191,7 +191,7 @@ def main() -> None:
     elif page == "Post-Mortem":
         postmortem.render(api_post=_call_post, sample_alerts=SAMPLE_ALERTS)
     elif page == "Status & Settings":
-        settings.render(api_get=_call_get, default_api_url=API_URL)
+        settings.render(api_get=_call_get, default_api_url=API_URL, api_post=_call_post)
 
 
 if __name__ == "__main__":
